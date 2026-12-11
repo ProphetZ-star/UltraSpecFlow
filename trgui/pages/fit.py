@@ -1,0 +1,349 @@
+"""Fit: one wavelength window of the dataset in view, fitted with an exponential (n components), stretched or
+bimolecular model convolved with a Gaussian or measured IRF. Each round in use is refitted on its own for a
+between-round standard error. The parameter table takes starting values and which parameters to hold fixed."""
+from __future__ import annotations
+
+import numpy as np
+import pyqtgraph as pg
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHeaderView, QLineEdit, QSpinBox, QSplitter,
+                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+
+from trcore.export import fit_table
+from trcore.slices import kinetics
+
+from .. import style
+from ..plotting import CurvePlot
+from ..widgets import (Card, Segmented, button, checkbox, field, fmt, hbox, hr, label, parse_float, sec)
+from .base import Page, Switch
+
+PARAM_TITLES = {'t0': 't₀', 'fwhm': 'IRF FWHM', 'offset': '偏置', 'beta': 'β', 'k': 'k（双分子）'}
+
+
+class FitPage(Page):
+    title = '拟合'
+
+    def __init__(self, session, window):
+        super().__init__(session, window)
+        self._entry_seen = None
+        self.result = None
+        self.result_key = None
+        outer = QVBoxLayout(self.center); outer.setContentsMargins(12, 12, 12, 12)
+        content = QSplitter(Qt.Vertical); content.setChildrenCollapsible(False); content.setHandleWidth(8)
+
+        self.curve_card = Card('动力学与拟合')
+        self.fig_btn = self.curve_card.add_head(button('加入出图', 'small', self.add_figure))
+        self.curve = CurvePlot(time_axis=True)
+        self.resid = CurvePlot(time_axis=True)
+        self.resid.setMaximumHeight(150)
+        self.resid.setXLink(self.curve)
+        self.curve_card.add(self.curve, 3)
+        self.curve_card.add(self.resid, 1)
+        content.addWidget(self.curve_card)
+
+        self.table_card = Card('参数 · 改“初值”并勾“固定”可把参数固定在该值')
+        self.table_card.add_head(button('导出参数表…', 'small', self.export_table))
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(['参数', '初值 / 拟合值', '± 局部', '± 轮间', '固定'])
+        self.table.verticalHeader().hide()
+        self.table.itemChanged.connect(self._typed)
+        self._filling = False
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(QHeaderView.Stretch)
+        self.table_card.add(self.table)
+        self.warn = label('', 'warn', wrap=True); self.warn.hide()
+        self.stats = label('', 'quiet', wrap=True)
+        self.table_card.add(hbox(self.stats, margins=(10, 4, 10, 2)), 0)
+        self.table_card.add(hbox(self.warn, margins=(10, 0, 10, 8)), 0)
+        content.addWidget(self.table_card)
+        content.setSizes([470, 290])
+        self.switch = Switch(content, self.empty())
+        outer.addWidget(self.switch)
+        self._build_panel()
+
+    # ---- panel ------------------------------------------------------------------------------------------------
+    def _build_panel(self):
+        p = self.panel
+        p.add(sec('曲线'))
+        self.center_wl = QLineEdit(); self.half = QLineEdit('2')
+        self.wl_field = field('中心 λ', self.center_wl)
+        p.add(hbox(self.wl_field, field('半宽 ±', self.half)))
+        self.t_lo = QLineEdit(); self.t_hi = QLineEdit()
+        self.t_lo.setPlaceholderText('最早'); self.t_hi.setPlaceholderText('最晚')
+        p.add(hbox(field('拟合起 (ps)', self.t_lo), field('拟合止 (ps)', self.t_hi)))
+        self.tscale = Segmented([('linear', '线性'), ('linlog', '线性–对数'), ('log', '对数')], 'linlog')
+        self.tscale.changed.connect(self.draw)
+        p.add(field('时间轴', self.tscale))
+        p.add(hr())
+        p.add(sec('模型'))
+        self.model = Segmented([('exp', '多指数'), ('stretched', '拉伸指数'), ('bimolecular', '双分子')], 'exp')
+        self.model.changed.connect(self._model_changed)
+        p.add(self.model)
+        self.n = QSpinBox(); self.n.setRange(1, 5); self.n.setValue(2)
+        self.n.valueChanged.connect(self._model_changed)
+        self.n_field = p.add(field('指数分量数', self.n))
+        self.offset = checkbox('含常数偏置', True)
+        p.add(self.offset)
+        p.add(hr())
+        p.add(sec('仪器响应'))
+        self.irf = Segmented([('gaussian', '高斯'), ('measured', '实测'), ('none', '无')], 'gaussian')
+        self.irf.changed.connect(self._irf_changed)
+        p.add(self.irf)
+        self.fwhm = QLineEdit('0.1'); self.fit_fwhm = checkbox('拟合 FWHM')
+        self.fwhm_row = p.add(hbox(field('FWHM (ps)', self.fwhm), self.fit_fwhm))
+        self.irf_file = QLineEdit(); self.irf_pick = button('选择…', 'small', self._pick_irf)
+        self.irf_row = p.add(field('实测 IRF 文件（两列：t, y）', hbox(self.irf_file, self.irf_pick)))
+        self.t0 = QLineEdit('0'); self.fit_t0 = checkbox('拟合 t₀', True)
+        p.add(hbox(field('t₀ (ps)', self.t0), self.fit_t0))
+        p.add(hr())
+        p.add(sec('权重与数据'))
+        self.weights = QComboBox()
+        for key, text in [('sigma', '按轮间标准差 σ'), ('poisson', '泊松 1/√|y|（原始计数）'), ('none', '不加权')]:
+            self.weights.addItem(text, key)
+        p.add(self.weights)
+        self.skip_svd = checkbox('跳过 SVD 降噪步骤（推荐）', True,
+                                 tip='降噪后的残差和 χ²ᵣ 偏小；拟合默认用不含 SVD 的数据')
+        p.add(self.skip_svd)
+        self.error = p.add(label('', 'bad', wrap=True)); self.error.hide()
+        p.end()
+        self.go = button('拟合', 'primary', self.run)
+        p.add_foot(self.go)
+        self._model_changed(); self._irf_changed()
+
+    def _model_changed(self, *_):
+        self.n_field.setVisible(self.model.value() == 'exp')
+        self.table.setRowCount(0)
+        self.result = None
+        self._fill_table(None)
+
+    def _irf_changed(self, *_):
+        mode = self.irf.value()
+        self.fwhm_row.setVisible(mode == 'gaussian'); self.irf_row.setVisible(mode == 'measured')
+
+    def _pick_irf(self):
+        path, _ = QFileDialog.getOpenFileName(self.center, '实测 IRF', '', '两列文件 (*.csv *.txt *.dat);;所有文件 (*)')
+        if path:
+            self.irf_file.setText(path)
+
+    # ---- settings ---------------------------------------------------------------------------------------------
+    def settings(self) -> dict:
+        model = self.model.value()
+        s = dict(center=parse_float(self.center_wl.text()), half_width=parse_float(self.half.text()), model=model,
+                 n=self.n.value() if model == 'exp' else 1, offset=self.offset.isChecked(),
+                 t0=parse_float(self.t0.text()), fit_t0=self.fit_t0.isChecked(),
+                 weights=self.weights.currentData(), skip_svd=self.skip_svd.isChecked())
+        mode = self.irf.value()
+        if mode == 'gaussian':
+            s.update(fwhm=parse_float(self.fwhm.text()), fit_fwhm=self.fit_fwhm.isChecked())
+        elif mode == 'measured':
+            if not self.irf_file.text().strip():
+                raise ValueError('选“实测”时要给 IRF 文件')
+            s.update(irf_file=self.irf_file.text().strip())
+        else:
+            s.update(fwhm=0.0, fit_fwhm=False)
+        lo, hi = parse_float(self.t_lo.text(), True), parse_float(self.t_hi.text(), True)
+        if lo is not None or hi is not None:
+            s['t_range'] = [lo, hi]
+        initial, fixed = {}, []
+        for r in range(self.table.rowCount()):
+            name = self.table.item(r, 0).data(Qt.UserRole)
+            text = self.table.item(r, 1).text().strip()
+            typed = bool(self.table.item(r, 1).data(Qt.UserRole))
+            fix = self.table.cellWidget(r, 4).findChild(QCheckBox).isChecked()
+            if name in ('t0', 'fwhm'):
+                continue          # set by the fields above
+            if text and (typed or fix):     # fitted values shown in the table are not reused as start values
+                try:
+                    initial[name] = parse_float(text)
+                except ValueError:
+                    raise ValueError(f'{name} 的初值看不懂：{text}') from None
+            if fix:
+                if not text:
+                    raise ValueError(f'固定 {name} 需要一个初值')
+                fixed.append(name)
+        if fixed:
+            s['fixed'] = fixed
+        if initial:
+            s['initial'] = initial
+        return s
+
+    def apply_settings(self, s: dict):
+        self.center_wl.setText(fmt(s.get('center'), 6)); self.half.setText(fmt(s.get('half_width', 2)))
+        self.model.setValue(s.get('model', 'exp')); self.n.setValue(int(s.get('n', 2)))
+        self.offset.setChecked(bool(s.get('offset', True)))
+        self.t0.setText(fmt(s.get('t0', 0))); self.fit_t0.setChecked(bool(s.get('fit_t0', True)))
+        if s.get('irf_file'):
+            self.irf.setValue('measured'); self.irf_file.setText(s['irf_file'])
+        elif s.get('fwhm', 0.1) == 0:
+            self.irf.setValue('none')
+        else:
+            self.irf.setValue('gaussian'); self.fwhm.setText(fmt(s.get('fwhm', 0.1)))
+            self.fit_fwhm.setChecked(bool(s.get('fit_fwhm')))
+        tr = s.get('t_range') or [None, None]
+        self.t_lo.setText(fmt(tr[0])); self.t_hi.setText(fmt(tr[1]))
+        self.weights.setCurrentIndex(max(0, self.weights.findData(s.get('weights', 'sigma'))))
+        self.skip_svd.setChecked(bool(s.get('skip_svd', True)))
+        self.n_field.setVisible(self.model.value() == 'exp'); self._irf_changed()
+
+    # ---- refresh / draw ---------------------------------------------------------------------------------------
+    def refresh(self):
+        has = self.s.entry is not None
+        self.switch.show_content(has); self.panel.setEnabled(has)
+        if not has:
+            return
+        e = self.s.entry
+        ds = self.s.fit_dataset(self.skip_svd.isChecked())
+        self.wl_field.findChild(type(label(''))).setText(f'中心 λ ({ds.wl_unit})')
+        if self._entry_seen is not e:
+            self._entry_seen = e
+            saved = self.s.fits.get(id(e))
+            if saved:
+                self.apply_settings(saved[0]); self.result, self.result_key = saved[1], saved[2]
+            else:
+                self.result = None
+                self.table.setRowCount(0)         # start values of another dataset do not carry over
+                if ds.kind == 'TRPL':
+                    self.weights.setCurrentIndex(self.weights.findData('sigma'))
+        center = getattr(self.s, 'fit_center', None)
+        if center is not None:
+            self.center_wl.setText(fmt(center, 5)); self.s.fit_center = None
+        if not self.center_wl.text().strip():
+            wl = self.s.pins_wl[0][0] if self.s.pins_wl else (self.s.cursor[0] or float(np.median(ds.wl)))
+            self.center_wl.setText(fmt(wl, 5))
+        self.fig_btn.setText('加入出图 · ' + ('decay_residuals' if ds.kind == 'TRPL' else 'kinetics_fit'))
+        self._fill_table(self.result)
+        self.draw()
+
+    def draw(self, *_):
+        if self.s.entry is None:
+            return
+        mode = self.tscale.value()
+        self.curve.set_scale(mode); self.resid.set_scale(mode)
+        self.curve.reset(); self.resid.reset()
+        ds = self.s.fit_dataset(self.skip_svd.isChecked())
+        try:
+            center, half = parse_float(self.center_wl.text()), parse_float(self.half.text())
+            k = kinetics(ds, center, half)
+        except ValueError as exc:
+            self.curve_card.setTitle(f'动力学：{exc}'); return
+        r = self.result
+        stale = r is not None and self.result_key != self._key()
+        self.curve.line(k['t'], k['y'], '#9aa3af', width=0, symbol='o')
+        if r is not None:
+            self.curve.line(r.t, r.y, style.TEXT_2 if not stale else '#c9ced6', width=0, symbol='o')
+            self.curve.line(r.curve_t, r.curve_y, style.BAD if not stale else '#e0a0aa', 2)
+            self.resid.line(r.t, r.residuals, style.ACCENT, 1)
+        self.curve.getPlotItem().getAxis('left').setLabel(ds.signal.label)
+        self.resid.getPlotItem().getAxis('left').setLabel('残差')
+        self.resid.getPlotItem().getAxis('bottom').setLabel(f'Delay ({ds.t_unit})')
+        title = f'动力学 · {fmt(k["center"], 5)} ± {fmt(half)} {ds.wl_unit}（{k["columns"]} 列）'
+        if r is not None:
+            title += ' · 拟合结果已过期（数据或设置变了），重新拟合' if stale else ' · 红线为拟合'
+        self.curve_card.setTitle(title)
+
+    def _key(self):
+        try:
+            s = self.settings()
+        except ValueError:
+            return None
+        s.pop('initial', None); s.pop('fixed', None)
+        return (self.s.data_key(self.s.entry), repr(sorted(s.items())))
+
+    def _typed(self, item):
+        if not self._filling and item.column() == 1:
+            item.setData(Qt.UserRole, True)
+
+    def _fill_table(self, r):
+        self._filling = True
+        model = self.model.value()
+        n = self.n.value() if model == 'exp' else 1
+        from trcore.fit import _names
+        names = _names(model, n) + ['t0', 'fwhm'] + (['offset'] if self.offset.isChecked() else [])
+        old = {}
+        for i in range(self.table.rowCount()):
+            it = self.table.item(i, 0)
+            if it is not None:
+                old[it.data(Qt.UserRole)] = (self.table.item(i, 1).text(),
+                                             self.table.cellWidget(i, 4).findChild(QCheckBox).isChecked(),
+                                             bool(self.table.item(i, 1).data(Qt.UserRole)))
+        self.table.setRowCount(len(names))
+        for i, name in enumerate(names):
+            title = PARAM_TITLES.get(name, name.replace('tau', 'τ'))
+            unit = ' (ps)' if name.startswith('tau') or name in ('t0', 'fwhm') else ''
+            a = QTableWidgetItem(title + unit); a.setData(Qt.UserRole, name); a.setFlags(Qt.ItemIsEnabled)
+            typed = False
+            if r is not None and name in r.values:
+                v = fmt(r.values[name], 5)
+            else:
+                v, _, typed = old.get(name, ('', False, False))
+            b = QTableWidgetItem(v); b.setData(Qt.UserRole, typed)
+            if name in ('t0', 'fwhm'):
+                b.setFlags(Qt.ItemIsEnabled); b.setToolTip('在右侧设置')
+            se = r.stderr.get(name) if r is not None else None
+            rs = (r.round_se or {}).get(name) if r is not None else None
+            c = QTableWidgetItem(fmt(se, 3) if se is not None else '—'); c.setFlags(Qt.ItemIsEnabled)
+            d = QTableWidgetItem(fmt(rs, 3) if rs is not None else '—'); d.setFlags(Qt.ItemIsEnabled)
+            for it in (a, b, c, d):
+                self.table.setItem(i, [a, b, c, d].index(it), it)
+            box = self.table.cellWidget(i, 4)
+            if box is None:
+                box = QWidget(); bl = QVBoxLayout(box); bl.setContentsMargins(0, 0, 0, 0); bl.setAlignment(Qt.AlignCenter)
+                bl.addWidget(QCheckBox()); self.table.setCellWidget(i, 4, box)
+            cb = box.findChild(QCheckBox); cb.setEnabled(True)
+            fixed_now = (name in r.fixed) if r is not None else old.get(name, ('', False, False))[1]
+            if name == 't0':
+                cb.setChecked(not self.fit_t0.isChecked()); cb.setEnabled(False)
+            elif name == 'fwhm':
+                cb.setChecked(not self.fit_fwhm.isChecked() or self.irf.value() != 'gaussian'); cb.setEnabled(False)
+            else:
+                cb.setChecked(bool(fixed_now))
+        self._filling = False
+        if r is not None:
+            used = f'，{r.rounds_fitted} 轮单独拟合得轮间误差' if r.rounds_fitted else '（只有一轮：没有轮间误差）'
+            self.stats.setText(f'χ²ᵣ = {fmt(r.chi2_red, 4)} · {len(r.t)} 点 · '
+                               f'{"按 σ 加权" if r.settings.get("weighted") else "未加权"}{used}')
+            self.warn.setText('\n'.join('⚠ ' + w for w in r.warnings)); self.warn.setVisible(bool(r.warnings))
+        else:
+            self.stats.setText('还没有拟合。初值留空则自动估计。'); self.warn.hide()
+
+    # ---- actions ----------------------------------------------------------------------------------------------
+    def run(self):
+        try:
+            settings = self.settings()
+        except ValueError as exc:
+            self.error.setText(str(exc)); self.error.show(); return
+        self.error.hide()
+        ds = self.s.fit_dataset(settings.get('skip_svd', True))
+        entry, key = self.s.entry, self._key()
+        self.go.setEnabled(False)
+
+        def done(result):
+            self.go.setEnabled(True)
+            self.s.fits[id(entry)] = (settings, result, key)
+            if entry is self.s.entry:
+                self.result, self.result_key = result, key
+                self._fill_table(result); self.draw()
+            taus = ', '.join(f'{fmt(t, 3)}' for t in result.taus())
+            self.s.message.emit(f'拟合完成 · χ²ᵣ {fmt(result.chi2_red, 3)}' + (f' · τ = {taus} ps' if taus else ''))
+
+        def failed(detail):
+            self.go.setEnabled(True)
+            self.error.setText(f'拟合失败：{detail}'); self.error.show()
+
+        self.s.run_async('拟合', lambda: self.s.run_fit(ds, settings), done, failed)
+
+    def add_figure(self):
+        try:
+            settings = self.settings()
+        except ValueError as exc:
+            self.error.setText(str(exc)); self.error.show(); return
+        self.s.add_figure('fit', settings, f'拟合 · {fmt(settings["center"], 4)}')
+
+    def export_table(self):
+        if self.result is None:
+            self.s.message.emit('先拟合，再导出参数表'); return
+        path, _ = QFileDialog.getSaveFileName(self.center, '导出参数表', f'{self.s.name_of(self.s.entry)}_fit.csv',
+                                              'CSV (*.csv)')
+        if path:
+            fit_table(self.result, path)
+            self.s.message.emit(f'已导出 {path}')

@@ -1,0 +1,332 @@
+"""Preprocess: one step of the chain at a time, its data before and after, and its parameters.
+
+Views by step: rounds → correlation bars (click a bar to keep / drop that round, saved as this dataset's
+override); chirp → the map before correction with t0(λ) points and curve; SVD → singular values; every other
+step → the map and the spectrum at the cursor delay, before and after the step.
+"""
+from __future__ import annotations
+
+import numpy as np
+import pyqtgraph as pg
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QSpinBox, QSplitter, QStackedWidget, QVBoxLayout, QWidget
+
+from trcore.globalfit import svd
+from trcore.slices import spectrum
+from trcore.steps import STAGE_TITLES, STEPS, chirp_curve, estimate_chirp, fit_chirp, round_correlation
+
+from .. import style
+from ..plotting import CurvePlot, MapView, styled_plot
+from ..widgets import (Card, ParamForm, STEP_HINTS, Segmented, button, field, fmt, hbox, hr, label, parse_float, sec)
+from .base import Page, Switch
+
+
+class PrePage(Page):
+    title = '预处理'
+
+    def __init__(self, session, window):
+        super().__init__(session, window)
+        self.step = None
+        self.view_after = False
+        self.chirp_pts = None          # (wl, t0, strength) from estimate_chirp
+        self.chirp_keep = None
+        outer = QVBoxLayout(self.center); outer.setContentsMargins(12, 12, 12, 12); outer.setSpacing(8)
+        content = QWidget(); lay = QVBoxLayout(content); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(8)
+
+        head = QWidget(); hl = QHBoxLayout(head); hl.setContentsMargins(4, 0, 0, 0); hl.setSpacing(8)
+        tl = QVBoxLayout(); tl.setSpacing(2)
+        self.h_stage = label('', 'quiet'); self.h_title = label('', 'title'); self.h_hint = label('', 'lbl', wrap=True)
+        tl.addWidget(self.h_stage); tl.addWidget(self.h_title); tl.addWidget(self.h_hint)
+        hl.addLayout(tl, 1)
+        self.seg = Segmented([('before', '处理前'), ('after', '处理后')], 'after')
+        self.seg.setFixedWidth(170)
+        self.seg.changed.connect(self._seg)
+        self.tscale = Segmented([('linear', '线性'), ('linlog', '线性–对数')], 'linlog')
+        self.tscale.setFixedWidth(170)
+        self.tscale.changed.connect(lambda _k: self._show_views())
+        hl.addWidget(self.tscale, 0, Qt.AlignTop)
+        hl.addWidget(self.seg, 0, Qt.AlignTop)
+        lay.addWidget(head)
+
+        self.views = QStackedWidget()
+        # generic: map + spectrum
+        gen = QSplitter(Qt.Vertical); gen.setChildrenCollapsible(False)
+        self.g_card = Card('二维图'); self.g_map = MapView(); self.g_card.add(self.g_map)
+        self.g_map.clicked.connect(self._map_click)
+        self.s_card = Card('光谱 · 光标延时，处理前（灰）与处理后（蓝）')
+        self.g_spec = CurvePlot(time_axis=False); self.s_card.add(self.g_spec)
+        gen.addWidget(self.g_card); gen.addWidget(self.s_card); gen.setSizes([520, 260])
+        self.views.addWidget(gen)
+        # rounds
+        self.r_card = Card('每轮与中位矩阵的相关系数 · 点柱子切换保留 / 剔除（存为本数据覆盖）')
+        self.r_plot = pg.PlotWidget(); styled_plot(self.r_plot.getPlotItem(), '轮次', '相关系数 r')
+        self.r_plot.scene().sigMouseClicked.connect(self._round_click)
+        self.r_note = label('', 'lbl', wrap=True)
+        self.r_card.add(self.r_plot); self.r_card.add(hbox(self.r_note, margins=(10, 4, 10, 8)), 0)
+        self.views.addWidget(self.r_card)
+        # chirp
+        self.c_card = Card('处理前的二维图 · 白线为当前 t₀(λ)，圆点为估计点（× 为剔除的离群点）')
+        self.c_map = MapView(); self.c_card.add(self.c_map)
+        self.views.addWidget(self.c_card)
+        # svd
+        self.v_card = Card('奇异值（对数）· 虚线为保留的分量数 k')
+        self.v_plot = pg.PlotWidget(); styled_plot(self.v_plot.getPlotItem(), '分量', 'log₁₀ 奇异值')
+        self.v_card.add(self.v_plot)
+        self.views.addWidget(self.v_card)
+        lay.addWidget(self.views, 1)
+        self.switch = Switch(content, self.empty())
+        outer.addWidget(self.switch)
+        self._build_panel()
+
+    # ---- panel ------------------------------------------------------------------------------------------------
+    def _build_panel(self):
+        p = self.panel
+        self.scope_title = p.add(sec('修改作用于'))
+        self.scope = Segmented([('template', '模板'), ('one', '仅此数据（覆盖）')], 'template')
+        self.scope.changed.connect(self.s.set_scope)
+        p.add(self.scope)
+        self.scope_note = p.add(label('', 'quiet', wrap=True))
+        p.add(hr())
+        self.param_title = p.add(sec('步骤参数'))
+        self.form = ParamForm(); p.add(self.form)
+        self.error = p.add(label('', 'bad', wrap=True)); self.error.hide()
+        # chirp tools
+        self.chirp_box = QWidget(); cl = QVBoxLayout(self.chirp_box); cl.setContentsMargins(0, 4, 0, 0); cl.setSpacing(8)
+        cl.addWidget(hr()); cl.addWidget(sec('啁啾估计'))
+        self.c_lo = QLineEdit('-1'); self.c_hi = QLineEdit('2'); self.c_step = QLineEdit('10')
+        self.c_order = QSpinBox(); self.c_order.setRange(0, 5); self.c_order.setValue(3)
+        cl.addWidget(hbox(field('窗口起 (ps)', self.c_lo), field('窗口止 (ps)', self.c_hi)))
+        cl.addWidget(hbox(field('波长步长', self.c_step), field('多项式阶数', self.c_order)))
+        cl.addWidget(hbox(button('估计 t₀ 点', '', self.estimate), button('拟合并写入', 'primary', self.fit_write), None))
+        self.c_info = label('', 'quiet', wrap=True); cl.addWidget(self.c_info)
+        p.add(self.chirp_box)
+        p.add(hr())
+        p.add(sec('这一步做了什么'))
+        self.diag = p.add(label('', 'lbl', wrap=True))
+        p.end()
+        self.reset_btn = button('清除覆盖', '', self.reset)
+        self.apply_btn = button('应用', 'primary', self.apply)
+        p.add_foot(hbox(self.reset_btn, self.apply_btn))
+        self.remove_btn = p.add_foot(button('从处理链移除这一步', 'link', self.remove))
+
+    # ---- state ------------------------------------------------------------------------------------------------
+    def select_step(self, step):
+        if step != self.step:
+            self.chirp_pts = self.chirp_keep = None
+        self.step = step
+        self.stale = True
+
+    def _seg(self, key):
+        self.view_after = key == 'after'
+        self._show_views()
+
+    def _map_click(self, wl, t):
+        self.s.cursor = (wl, t)
+        self._show_views()
+
+    def refresh(self):
+        has = self.s.entry is not None
+        self.switch.show_content(has)
+        self.panel.setEnabled(has)
+        if not has:
+            return
+        steps = [e['step'] for e in self.s.ordered_steps()]
+        if self.step not in steps:
+            self.step = steps[0] if steps else None
+        follows = self.s.follows_template()
+        for w in (self.scope_title, self.scope, self.scope_note):
+            w.setVisible(follows)
+        self.scope.setValue(self.s.scope)
+        e = self.s.entry
+        if follows:
+            self.scope_note.setText(f'改模板 {e.template} 会影响跟随它的 {self.s.template_users(e.template)} 个数据。'
+                                    if self.s.scope == 'template' else
+                                    '只对这份数据成立的改动（剔除某一轮、手放的 t₀ 点）存为覆盖，优先于模板。')
+        if self.step is None:
+            self.h_stage.setText(''); self.h_title.setText('处理链是空的'); self.h_hint.setText('用左侧“添加步骤”。')
+            self.form.build('to_energy', {}); self.diag.setText('')
+            self.apply_btn.setEnabled(False); self.reset_btn.setEnabled(False); self.remove_btn.setEnabled(False)
+            return
+        st = STEPS[self.step]
+        self.h_stage.setText(STAGE_TITLES[st.stage]); self.h_title.setText(st.title)
+        self.h_hint.setText(STEP_HINTS.get(self.step, ''))
+        values = self.s.step_values(self.step)
+        tpl = self.s.step_values(self.step, 'template') if (follows and self.s.scope == 'one'
+                                                            and self.s.template_entry(self.step)) else None
+        raw = self.s.raw()
+        self.form.build(self.step, values, tpl, raw.wl_unit)
+        self.param_title.setText(f'步骤参数 · {st.title}')
+        self.error.hide()
+        self.apply_btn.setEnabled(True)
+        self.reset_btn.setVisible(follows)
+        self.reset_btn.setEnabled(self.s.overridden(self.step))
+        self.remove_btn.setEnabled(True)
+        self.chirp_box.setVisible(self.step == 'chirp')
+        self.seg.setVisible(self.step not in ('select_rounds', 'svd_denoise'))
+        self.seg.setValue('after' if self.view_after else 'before')
+        self._compute()
+        self._show_views()
+
+    def _compute(self):
+        steps = self.s.ordered_steps()
+        names = [e['step'] for e in steps]
+        idx = names.index(self.step)
+        self.before = self.s.processed(upto=idx)
+        self.after = self.s.processed(upto=idx + 1)
+        enabled = steps[idx].get('enabled', True)
+        lines = list(self.after.log[len(self.before.log):])
+        if not enabled:
+            lines = ['这一步已停用（左侧复选框），数据不经过它。']
+        self.diag.setText('\n'.join(lines) or '—')
+
+    def _show_views(self):
+        if self.s.entry is None or self.step is None:
+            return
+        for m in (self.g_map, self.c_map):
+            m.set_scale(self.tscale.value())
+        self.tscale.setVisible(self.step not in ('select_rounds', 'svd_denoise'))
+        if self.step == 'select_rounds':
+            self.views.setCurrentWidget(self.r_card); self._rounds_view()
+        elif self.step == 'chirp':
+            self.views.setCurrentIndex(2); self._chirp_view()
+        elif self.step == 'svd_denoise':
+            self.views.setCurrentIndex(3); self._svd_view()
+        else:
+            self.views.setCurrentIndex(0); self._generic_view()
+
+    # ---- views ------------------------------------------------------------------------------------------------
+    def _generic_view(self):
+        ds = self.after if self.view_after else self.before
+        view = ds.aligned()
+        self.g_card.setTitle(f'二维图 · {"处理后" if self.view_after else "处理前"} · {view.signal.label}')
+        self.g_map.set_data(view)
+        wl, t = self.s.cursor
+        if t is None or not (view.t.min() <= t <= view.t.max()):
+            t = float(view.t[np.argmax(np.nanmax(np.abs(np.nan_to_num(view.z)), axis=1))])
+        if wl is None:
+            wl = float(np.median(view.wl))
+        self.s.cursor = (wl, t)
+        self.g_map.set_cursor(wl, t)
+        self.g_spec.reset()
+        for d, color, width in ((self.before, '#9aa3af', 1.2), (self.after, style.ACCENT, 1.6)):
+            sp = spectrum(d, t)
+            self.g_spec.line(sp['wl'], sp['y'], color, width)
+        self.g_spec.getPlotItem().getAxis('bottom').setLabel(f'λ ({self.after.wl_unit})')
+        self.g_spec.getPlotItem().getAxis('left').setLabel(self.after.signal.label)
+        self.s_card.setTitle(f'光谱 · {fmt(t, 3)} ps，处理前（灰）与处理后（蓝）')
+
+    def _rounds_view(self):
+        self.r_plot.clear()
+        corr = round_correlation(self.before)
+        used = self.after.round_used
+        n = len(corr)
+        if n < 2:
+            self.r_note.setText(f'这份数据只有 {n} 轮，没有可比较的轮次。')
+            return
+        x = np.arange(1, n + 1)
+        y = np.nan_to_num(corr, nan=0.0)
+        self.r_plot.addItem(pg.BarGraphItem(x=x, height=y, width=0.6,
+                                            brushes=[pg.mkBrush(style.ACCENT if u else '#c9ced6') for u in used],
+                                            pens=[pg.mkPen(None)] * n))
+        thr = self.s.step_values('select_rounds').get('min_correlation')
+        if thr is not None:
+            self.r_plot.addItem(pg.InfiniteLine(pos=thr, angle=0, pen=pg.mkPen(style.BAD, style=Qt.DashLine)))
+        lo = min(0.0, float(np.nanmin(y)))
+        self.r_plot.setYRange(lo, 1.02); self.r_plot.setXRange(0.4, n + 0.6)
+        dropped = [str(i + 1) for i in range(n) if not used[i]]
+        self.r_note.setText(f'使用 {int(used.sum())}/{n} 轮' + (f'，剔除 #{", #".join(dropped)}' if dropped else '')
+                            + (f'；阈值 r ≥ {thr:g}' if thr is not None else '') +
+                            '。手动切换存为这份数据的覆盖；低于阈值的轮次即使手动保留也会被阈值剔除。')
+
+    def _round_click(self, ev):
+        if self.step != 'select_rounds' or ev.button() != Qt.LeftButton:
+            return
+        p = self.r_plot.getPlotItem().vb.mapSceneToView(ev.scenePos())
+        r = int(round(p.x())) - 1
+        n = self.before.n_rounds
+        if not (0 <= r < n):
+            return
+        values = self.s.step_values('select_rounds')
+        current = values.get('rounds')
+        keep = set(range(n)) if current is None else set(current)
+        keep ^= {r}
+        if not keep:
+            self.s.message.emit('至少要保留一轮'); return
+        values['rounds'] = None if keep == set(range(n)) else sorted(keep)
+        self.s.set_params('select_rounds', values, scope='one')
+
+    def _chirp_view(self):
+        if self.view_after:
+            self.c_card.setTitle('处理后的二维图（按 t₀(λ) 对齐）')
+            self.c_map.set_data(self.after.aligned())
+            self.c_map.set_overlay()
+            return
+        self.c_card.setTitle('处理前的二维图 · 白线为当前 t₀(λ)，圆点为估计点（× 为剔除的离群点）')
+        base = self.before.aligned()
+        self.c_map.set_data(base)
+        v = self.s.step_values('chirp')
+        curve = chirp_curve(base.wl, v.get('coefficients') or [0], v.get('reference', 550.0))
+        pts = bad = None
+        if self.chirp_pts is not None:
+            w, t0, _ = self.chirp_pts
+            keep = self.chirp_keep if self.chirp_keep is not None else np.ones(len(w), bool)
+            pts, bad = (w[keep], t0[keep]), (w[~keep], t0[~keep])
+        self.c_map.set_overlay(base.wl, curve, pts, bad)
+
+    def _svd_view(self):
+        self.v_plot.clear()
+        try:
+            r = svd(self.before, n=20)
+        except ValueError as exc:
+            self.v_card.setTitle(f'奇异值：{exc}'); return
+        s = r['s'][:20]
+        self.v_plot.plot(np.arange(1, len(s) + 1), np.log10(s), pen=pg.mkPen(style.ACCENT, width=1.5),
+                         symbol='o', symbolSize=6, symbolBrush=style.ACCENT, symbolPen=None)
+        k = self.s.step_values('svd_denoise').get('k', 5)
+        self.v_plot.addItem(pg.InfiniteLine(pos=k + 0.5, angle=90, pen=pg.mkPen(style.BAD, style=Qt.DashLine)))
+
+    # ---- actions ----------------------------------------------------------------------------------------------
+    def apply(self):
+        try:
+            values = self.form.values()
+        except ValueError as exc:
+            self.error.setText(str(exc)); self.error.show(); return
+        try:
+            self.s.set_params(self.step, values)
+        except Exception as exc:
+            self.error.setText(f'没有应用：{exc}'); self.error.show()
+
+    def reset(self):
+        self.s.clear_override(self.step)
+
+    def remove(self):
+        self.s.remove_step(self.step)
+
+    def estimate(self):
+        try:
+            lo, hi = parse_float(self.c_lo.text()), parse_float(self.c_hi.text())
+            step = parse_float(self.c_step.text())
+            self.chirp_pts = estimate_chirp(self.before, t_window=(lo, hi), wl_step=step)
+            self.chirp_keep = None
+        except ValueError as exc:
+            self.c_info.setText(f'估计失败：{exc}'); return
+        self.c_info.setText(f'{len(self.chirp_pts[0])} 个点（每 {fmt(step)} {self.before.wl_unit} 一个）。'
+                            '“拟合并写入”用多项式拟合并剔除离群点。')
+        self.view_after = False; self.seg.setValue('before')
+        self._chirp_view()
+
+    def fit_write(self):
+        if self.chirp_pts is None:
+            self.estimate()
+            if self.chirp_pts is None:
+                return
+        w, t0, _ = self.chirp_pts
+        coef, ref, rms, keep = fit_chirp(w, t0, order=self.c_order.value())
+        self.chirp_keep = keep
+        old = self.s.step_values('chirp')
+        if any(old.get('coefficients') or [0]):
+            # the points were measured on data with the old chirp applied before this step? No: estimates use the
+            # data before this step, so the new curve replaces the old one.
+            pass
+        self.c_info.setText(f'拟合 {int(keep.sum())}/{len(keep)} 点，残差 rms {fmt(rms, 3)} ps，阶数 {len(coef) - 1}。')
+        self.s.set_params('chirp', dict(coefficients=coef, reference=round(ref, 3)))

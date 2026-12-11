@@ -1,0 +1,290 @@
+"""pyqtgraph views: time axes (linear, linear–log, log), the 2-D map with its cursor, and curve plots.
+
+Delays are usually not evenly spaced, so the map is resampled for display only: rows evenly spaced in the chosen
+time scale, columns evenly spaced in wavelength. Values under the cursor are read from the dataset itself.
+"""
+from __future__ import annotations
+
+import numpy as np
+import pyqtgraph as pg
+from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import QVBoxLayout, QWidget
+
+from . import style
+
+pg.setConfigOptions(imageAxisOrder='row-major', antialias=True, background='w', foreground=style.TEXT_2)
+
+SPLIT = 1.0          # linear–log: linear up to 1 ps, then log
+DECADE = 2.0         # width of one decade in the linear–log scale, in units of the linear part
+
+
+class TimeScale:
+    def __init__(self, mode: str = 'linear'):
+        self.mode = mode
+
+    def fwd(self, t):
+        t = np.asarray(t, float)
+        if self.mode == 'log':
+            with np.errstate(divide='ignore', invalid='ignore'):
+                return np.where(t > 0, np.log10(np.where(t > 0, t, 1)), np.nan)
+        if self.mode == 'linlog':
+            with np.errstate(divide='ignore', invalid='ignore'):
+                return np.where(t <= SPLIT, t, SPLIT + DECADE * np.log10(np.where(t > SPLIT, t, SPLIT) / SPLIT))
+        return t
+
+    def inv(self, x):
+        x = np.asarray(x, float)
+        if self.mode == 'log':
+            return 10.0 ** x
+        if self.mode == 'linlog':
+            return np.where(x <= SPLIT, x, SPLIT * 10.0 ** ((x - SPLIT) / DECADE))
+        return x
+
+    def valid(self, t):
+        t = np.asarray(t, float)
+        return np.isfinite(t) & (t > 0) if self.mode == 'log' else np.isfinite(t)
+
+
+def _nice_linear(lo, hi, n=5):
+    span = hi - lo
+    if span <= 0:
+        return [lo]
+    raw = span / n
+    mag = 10 ** np.floor(np.log10(raw))
+    step = min((s * mag for s in (1, 2, 5, 10) if s * mag >= raw), default=mag * 10)
+    start = np.ceil(lo / step) * step
+    return list(np.arange(start, hi + step * 1e-6, step))
+
+
+class TimeAxisItem(pg.AxisItem):
+    """An axis whose positions are TimeScale.fwd(t) but whose labels are t."""
+
+    def __init__(self, orientation, scale: TimeScale):
+        super().__init__(orientation)
+        self.scale_ = scale
+        self.setStyle(tickFont=QFont(style.FONT, 8))
+        self.enableAutoSIPrefix(False)
+
+    def tickValues(self, minVal, maxVal, size):
+        mode = self.scale_.mode
+        if mode == 'linear':
+            return super().tickValues(minVal, maxVal, size)
+        major, minor = [], []
+        if mode == 'linlog':
+            lin_hi = min(maxVal, SPLIT)
+            if minVal < lin_hi:
+                major += [v for v in _nice_linear(minVal, lin_hi, 3) if v <= SPLIT + 1e-9]
+            t_lo = max(SPLIT, float(self.scale_.inv(max(minVal, SPLIT))))
+            t_hi = float(self.scale_.inv(maxVal))
+        else:
+            t_lo, t_hi = 10 ** minVal, 10 ** maxVal
+        if t_hi > t_lo:
+            for d in range(int(np.floor(np.log10(t_lo))), int(np.ceil(np.log10(t_hi))) + 1):
+                for m in range(1, 10):
+                    t = m * 10.0 ** d
+                    if t_lo - 1e-12 <= t <= t_hi * (1 + 1e-12) and (mode == 'log' or t >= SPLIT):
+                        (major if m == 1 else minor).append(float(self.scale_.fwd(t)))
+        major = sorted(set(round(v, 9) for v in major))
+        return [(1.0, major), (0.1, sorted(set(round(v, 9) for v in minor) - set(major)))]
+
+    def tickStrings(self, values, scale, spacing):
+        if self.scale_.mode == 'linear':
+            return super().tickStrings(values, scale, spacing)
+        out = []
+        for v in values:
+            t = float(self.scale_.inv(v))
+            out.append(f'{t:g}' if abs(t) < 1e4 else f'{t:.0e}')
+        return out
+
+
+def diverging_map():
+    return pg.ColorMap([0.0, 0.25, 0.5, 0.75, 1.0], ['#2166ac', '#92c5de', '#f7f7f7', '#f4a582', '#b2182b'])
+
+
+def sequential_map():
+    try:
+        return pg.colormap.get('viridis')
+    except Exception:
+        return pg.ColorMap([0, 1], ['#440154', '#fde725'])
+
+
+def auto_levels(z, kind):
+    finite = z[np.isfinite(z)]
+    if not finite.size:
+        return (-1.0, 1.0)
+    if kind == 'TA':
+        m = float(np.percentile(np.abs(finite), 99.5)) or 1.0
+        return (-m, m)
+    hi = float(np.percentile(finite, 99.5)) or 1.0
+    return (min(0.0, float(np.percentile(finite, 0.5))), hi)
+
+
+def resample(t, wl, z, scale: TimeScale, nrows=360):
+    """Display grid: rows evenly spaced in scale.fwd(t), columns evenly spaced in wl. Returns img, rect."""
+    ok = scale.valid(t)
+    t, z = t[ok], z[ok]
+    if len(t) < 2:
+        return None, None
+    y = scale.fwd(t)
+    yg = np.linspace(y.min(), y.max(), nrows)
+    tg = scale.inv(yg)
+    idx = np.clip(np.searchsorted(t, tg) - 1, 0, len(t) - 2)
+    w = ((tg - t[idx]) / (t[idx + 1] - t[idx]))[:, None]
+    rows = z[idx] * (1 - w) + z[idx + 1] * w
+    dw = np.diff(wl)
+    if len(wl) > 2 and np.std(dw) > 0.02 * abs(np.mean(dw)):
+        wg = np.linspace(wl.min(), wl.max(), len(wl))
+        rows = np.array([np.interp(wg, wl, r, left=np.nan, right=np.nan) for r in rows])
+    else:
+        wg = wl
+    half = (wg[-1] - wg[0]) / max(len(wg) - 1, 1) / 2
+    hy = (yg[-1] - yg[0]) / max(nrows - 1, 1) / 2
+    return rows, QRectF(wg[0] - half, yg[0] - hy, wg[-1] - wg[0] + 2 * half, yg[-1] - yg[0] + 2 * hy)
+
+
+def styled_plot(plot: pg.PlotItem, x_title='', y_title=''):
+    plot.showGrid(x=False, y=False)
+    font = QFont(style.FONT, 8)
+    for side in ('left', 'bottom'):
+        ax = plot.getAxis(side)
+        ax.setStyle(tickFont=font, tickLength=-4)
+        ax.setPen(pg.mkPen('#9aa3af')); ax.setTextPen(pg.mkPen(style.TEXT_2))
+        ax.enableAutoSIPrefix(False)
+    plot.getAxis('bottom').setLabel(x_title, color=style.TEXT_2, **{'font-size': '8pt'})
+    plot.getAxis('left').setLabel(y_title, color=style.TEXT_2, **{'font-size': '8pt'})
+    plot.setMenuEnabled(False)
+    return plot
+
+
+class MapView(QWidget):
+    """2-D map with a cross-hair cursor; click sets the cursor. Overlays: a curve and points (chirp)."""
+    clicked = Signal(float, float)       # λ, t
+
+    def __init__(self, compact=False):
+        super().__init__()
+        lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0)
+        self.scale = TimeScale('linear')
+        self.glw = pg.GraphicsLayoutWidget()
+        self.glw.ci.setContentsMargins(4, 4, 4, 4)
+        lay.addWidget(self.glw)
+        self.axis = TimeAxisItem('left', self.scale)
+        self.plot = styled_plot(self.glw.addPlot(row=0, col=0, axisItems={'left': self.axis}))
+        self.plot.setMouseEnabled(x=True, y=True)
+        self.image = pg.ImageItem()
+        self.plot.addItem(self.image)
+        self.bar = None
+        self.compact = compact
+        pen = pg.mkPen('#1c2430', width=1, style=Qt.DashLine)
+        self.vline = pg.InfiniteLine(angle=90, pen=pen); self.hline = pg.InfiniteLine(angle=0, pen=pen)
+        for ln in (self.vline, self.hline):
+            ln.setZValue(10); self.plot.addItem(ln, ignoreBounds=True); ln.hide()
+        self.curve = pg.PlotDataItem(pen=pg.mkPen('#ffffff', width=2.5)); self.curve.setZValue(11)
+        self.curve2 = pg.PlotDataItem(pen=pg.mkPen('#1c2430', width=1.2)); self.curve2.setZValue(12)
+        self.points = pg.ScatterPlotItem(size=7, pen=pg.mkPen('#1c2430'), brush=pg.mkBrush('#ffffff')); self.points.setZValue(13)
+        self.outliers = pg.ScatterPlotItem(size=7, pen=pg.mkPen('#b3263a'), brush=pg.mkBrush(None), symbol='x'); self.outliers.setZValue(13)
+        for it in (self.curve, self.curve2, self.points, self.outliers):
+            self.plot.addItem(it, ignoreBounds=True)
+        self.plot.scene().sigMouseClicked.connect(self._click)
+        self.ds = None
+
+    def set_scale(self, mode):
+        self.scale.mode = mode
+        self.axis.picture = None; self.axis.update()
+
+    def set_data(self, ds, levels=None, title=''):
+        """ds: a Dataset (its z is shown as is: pass ds.aligned() for chirp-corrected maps)."""
+        self.ds = ds
+        if ds is None:
+            self.image.clear(); return
+        z = ds.z
+        img, rect = resample(ds.t, ds.wl, z, self.scale)
+        if img is None:
+            self.image.clear(); return
+        lv = levels or auto_levels(z, ds.kind)
+        cmap = diverging_map() if ds.kind == 'TA' else sequential_map()
+        self.image.setImage(np.nan_to_num(img, nan=lv[0] if ds.kind != 'TA' else 0.0), levels=lv)
+        self.image.setRect(rect)
+        if self.bar is None:
+            self.bar = pg.ColorBarItem(values=lv, colorMap=cmap, interactive=False, width=12)
+            self.bar.setImageItem(self.image, insert_in=self.plot)
+            self.bar.getAxis('right').setStyle(tickFont=QFont(style.FONT, 8))
+        else:
+            self.bar.setColorMap(cmap); self.bar.setLevels(lv)
+        self.image.setLevels(lv)
+        self.plot.getAxis('bottom').setLabel(f'{"Wavelength" if ds.wl_unit == "nm" else "Energy"} ({ds.wl_unit})',
+                                             color=style.TEXT_2)
+        self.plot.getAxis('left').setLabel(f'Delay ({ds.t_unit})', color=style.TEXT_2)
+        self.bar.getAxis('right').setLabel(ds.signal.label, color=style.TEXT_2)
+        self.plot.setTitle(title, color=style.TEXT_2, size='8pt') if title else self.plot.setTitle(None)
+        self.plot.enableAutoRange()
+
+    def set_cursor(self, wl, t):
+        if wl is None or t is None:
+            self.vline.hide(); self.hline.hide(); return
+        y = float(self.scale.fwd(t))
+        self.vline.setValue(wl); self.vline.show()
+        if np.isfinite(y):
+            self.hline.setValue(y); self.hline.show()
+
+    def set_overlay(self, wl=None, t=None, pts=None, bad=None, wl2=None, t2=None):
+        def xy(w, tt):
+            if w is None:
+                return [], []
+            y = self.scale.fwd(np.asarray(tt, float)); ok = np.isfinite(y)
+            return np.asarray(w, float)[ok], y[ok]
+        self.curve.setData(*xy(wl, t)); self.curve2.setData(*xy(wl, t))
+        if wl2 is not None:
+            self.curve2.setData(*xy(wl2, t2))
+        self.points.setData(*xy(*(pts if pts is not None else (None, None))))
+        self.outliers.setData(*xy(*(bad if bad is not None else (None, None))))
+
+    def _click(self, ev):
+        if ev.button() != Qt.LeftButton or self.ds is None:
+            return
+        p = self.plot.vb.mapSceneToView(ev.scenePos())
+        if not self.plot.vb.sceneBoundingRect().contains(ev.scenePos()):
+            return
+        t = float(self.scale.inv(p.y()))
+        self.clicked.emit(float(p.x()), t)
+
+
+class CurvePlot(pg.PlotWidget):
+    """Curves against time (with a TimeAxisItem) or against wavelength."""
+
+    def __init__(self, time_axis=True, x_title='', y_title=''):
+        self.scale = TimeScale('linear')
+        axis = {'bottom': TimeAxisItem('bottom', self.scale)} if time_axis else {}
+        super().__init__(axisItems=axis)
+        self.time_axis = time_axis
+        styled_plot(self.getPlotItem(), x_title, y_title)
+        self.zero = pg.InfiniteLine(angle=0, pen=pg.mkPen('#c9ced6', width=1)); self.addItem(self.zero, ignoreBounds=True)
+        self.marker = pg.InfiniteLine(angle=90, pen=pg.mkPen('#1c2430', width=1, style=Qt.DashLine))
+        self.addItem(self.marker, ignoreBounds=True); self.marker.hide()
+
+    def set_scale(self, mode):
+        if self.time_axis:
+            self.scale.mode = mode
+            ax = self.getPlotItem().getAxis('bottom'); ax.picture = None; ax.update()
+
+    def x(self, t):
+        return self.scale.fwd(t) if self.time_axis else np.asarray(t, float)
+
+    def line(self, x, y, color, width=1.5, dash=False, name=None, symbol=None):
+        x = np.asarray(x, float); y = np.asarray(y, float)
+        xs = self.x(x)
+        ok = np.isfinite(xs) & np.isfinite(y)
+        pen = pg.mkPen(color, width=width, style=Qt.DashLine if dash else Qt.SolidLine) if width else None
+        kw = dict(symbol=symbol, symbolSize=4, symbolPen=None, symbolBrush=color) if symbol else {}
+        return self.plot(xs[ok], y[ok], pen=pen, name=name, **kw)
+
+    def set_marker(self, x):
+        if x is None:
+            self.marker.hide(); return
+        v = float(self.x(x))
+        if np.isfinite(v):
+            self.marker.setValue(v); self.marker.show()
+
+    def reset(self):
+        for it in list(self.getPlotItem().listDataItems()):
+            self.removeItem(it)

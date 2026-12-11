@@ -1,0 +1,278 @@
+"""Left column: the datasets of the project (grouped by series) and the processing chain of the one in view.
+
+A step's checkbox switches it on or off in place (in the scope chosen at the top of the chain); clicking its name
+opens it on the Preprocess page.
+"""
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor, QFont
+from PySide6.QtWidgets import (QFrame, QMenu, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QSplitter,
+                               QWidget, QHBoxLayout, QMessageBox)
+
+from trcore.steps import STAGES, STAGE_TITLES, STEPS, STEP_ORDER
+
+from . import style
+from .widgets import Segmented, label, sec
+
+SERIES_TITLES = {'fluence': '通量', 'temperature': '温度', 'power': '功率', '': ''}
+
+
+def step_detail(step: str, p: dict, wl_unit: str = 'nm') -> str:
+    """One short line under a step's name (what it is set to)."""
+    f = lambda v: f'{v:g}' if isinstance(v, (int, float)) else str(v)
+    if step == 'select_rounds':
+        parts = []
+        if p.get('rounds'):
+            parts.append('轮次 ' + ', '.join(str(r + 1) for r in p['rounds']))
+        if p.get('min_correlation') is not None:
+            parts.append(f'r ≥ {f(p["min_correlation"])} 自动')
+        return ' · '.join(parts) or '全部轮次'
+    if step == 'subtract_recorded_background':
+        return {'auto': '自动选择来源', 'recorded': '记录的背景谱', 'frame_baseline': '帧基线'}.get(p.get('source'), '')
+    if step == 'apply_response':
+        return '另选文件' if p.get('file') else '数据自带的 R(λ)'
+    if step == 'chirp':
+        c = p.get('coefficients') or [0]
+        return f'{len(c) - 1} 阶 · 只记曲线' if any(c) else '未设置'
+    if step == 'subtract_pre_t0':
+        return f't < t₀(λ) {f(p.get("t_max", -0.5))} ps'
+    if step == 'mask_wavelengths':
+        return ', '.join(f'{f(a)}–{f(b)}' for a, b in p.get('ranges') or []) or '无区间'
+    if step == 'crop':
+        bits = []
+        if p.get('wl_min') is not None or p.get('wl_max') is not None:
+            bits.append(f'{f(p.get("wl_min")) if p.get("wl_min") is not None else "…"}–'
+                        f'{f(p.get("wl_max")) if p.get("wl_max") is not None else "…"} {wl_unit}')
+        if p.get('t_min') is not None:
+            bits.append(f't ≥ {f(p["t_min"])} ps')
+        if p.get('t_max') is not None:
+            bits.append(f't ≤ {f(p["t_max"])} ps')
+        return ' · '.join(bits) or '不裁剪'
+    if step == 'bin_wavelength':
+        return f'× {p.get("factor", 2)}'
+    if step == 'svd_denoise':
+        return f'k = {p.get("k", 5)} · 拟合时跳过'
+    if step == 'shift_time':
+        return f't₀ = {f(p.get("t0", 0))} ps'
+    if step == 'subtract_baseline':
+        return f'每谱 {f(p.get("percentile", 5))} % 分位数'
+    if step == 'despike':
+        return f'窗口 {p.get("size", 5)} · {f(p.get("threshold", 6))} σ'
+    if step == 'scale':
+        return f'× {f(p.get("factor", 1000))} → {p.get("unit", "")}'
+    return ''
+
+
+class Sidebar(QFrame):
+    stepClicked = Signal(str)
+
+    def __init__(self, session):
+        super().__init__()
+        self.s = session
+        self.setObjectName('sidebar')
+        self.setFixedWidth(272)
+        lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(0)
+        split = QSplitter(Qt.Vertical); split.setChildrenCollapsible(False)
+        lay.addWidget(split)
+
+        top = QWidget(); tl = QVBoxLayout(top); tl.setContentsMargins(12, 10, 8, 4); tl.setSpacing(4)
+        tl.addWidget(sec('数据'))
+        self.data = QTreeWidget(); self.data.setHeaderHidden(True); self.data.setIndentation(10)
+        self.data.itemClicked.connect(self._pick_data)
+        self.data.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.data.customContextMenuRequested.connect(self._data_menu)
+        tl.addWidget(self.data)
+        split.addWidget(top)
+
+        bottom = QWidget(); bl = QVBoxLayout(bottom); bl.setContentsMargins(12, 8, 8, 8); bl.setSpacing(6)
+        head = QHBoxLayout(); head.setSpacing(4)
+        head.addWidget(sec('处理链')); head.addStretch(1)
+        self.add_btn = QToolButton(); self.add_btn.setText('＋ 添加步骤'); self.add_btn.setPopupMode(QToolButton.InstantPopup)
+        self.add_btn.setStyleSheet(f'QToolButton {{ color: {style.ACCENT}; }}')
+        self.add_menu = QMenu(self); self.add_btn.setMenu(self.add_menu)
+        self.add_menu.aboutToShow.connect(self._fill_add_menu)
+        head.addWidget(self.add_btn)
+        bl.addLayout(head)
+        self.scope = Segmented([('template', '改模板'), ('one', '仅此数据')], 'template')
+        self.scope.changed.connect(self.s.set_scope)
+        bl.addWidget(self.scope)
+        self.scope_note = label('', 'quiet', wrap=True)
+        bl.addWidget(self.scope_note)
+        self.tree = QTreeWidget(); self.tree.setHeaderHidden(True); self.tree.setColumnCount(2)
+        self.tree.setIndentation(8); self.tree.setRootIsDecorated(False)
+        self.tree.header().setStretchLastSection(False)
+        self.tree.setColumnWidth(1, 58)
+        self.tree.header().setSectionResizeMode(0, self.tree.header().ResizeMode.Stretch)
+        self.tree.itemChanged.connect(self._checked)
+        self.tree.itemClicked.connect(self._clicked)
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._step_menu)
+        bl.addWidget(self.tree, 1)
+        split.addWidget(bottom)
+        split.setSizes([210, 520])
+
+        self._filling = False
+        self.s.entriesChanged.connect(self.refresh_data)
+        self.s.currentChanged.connect(self.refresh)
+        self.s.recipeChanged.connect(self.refresh_recipe)
+        self.s.scopeChanged.connect(self._scope_changed)
+        self.refresh()
+
+    # ---- datasets -------------------------------------------------------------------------------------------
+    def refresh(self):
+        self.refresh_data(); self.refresh_recipe()
+
+    def refresh_data(self):
+        self.data.clear()
+        groups = {}
+        for i, e in enumerate(self.s.entries):
+            key = e.series or ''
+            if key not in groups:
+                title = f'系列 · {SERIES_TITLES.get(key, key)}' if key else '数据'
+                g = QTreeWidgetItem([title]); g.setFlags(Qt.ItemIsEnabled)
+                g.setForeground(0, QBrush(QColor(style.TEXT_2)))
+                f = g.font(0); f.setPointSizeF(8.5); g.setFont(0, f)
+                self.data.addTopLevelItem(g); groups[key] = g
+            unit = {'fluence': ' µJ cm⁻²', 'temperature': ' K', 'power': ' mW'}.get(key, '')
+            extra = f'  ·  {e.series_value:g}{unit}' if e.series_value is not None else ''
+            it = QTreeWidgetItem([self.s.name_of(e) + extra]); it.setData(0, Qt.UserRole, i)
+            it.setToolTip(0, e.source)
+            groups[key].addChild(it)
+            if i == self.s.index:
+                self.data.setCurrentItem(it)
+        self.data.expandAll()
+        if not self.s.entries:
+            it = QTreeWidgetItem(['（还没有数据：在“导入”页添加）']); it.setFlags(Qt.NoItemFlags)
+            self.data.addTopLevelItem(it)
+
+    def _pick_data(self, item):
+        i = item.data(0, Qt.UserRole)
+        if i is not None:
+            self.s.set_current(int(i))
+
+    def _data_menu(self, pos):
+        item = self.data.itemAt(pos)
+        if item is None or item.data(0, Qt.UserRole) is None:
+            return
+        i = int(item.data(0, Qt.UserRole))
+        m = QMenu(self)
+        rm = m.addAction('从项目移除（原始文件不动）')
+        if m.exec(self.data.viewport().mapToGlobal(pos)) == rm:
+            if QMessageBox.question(self, '移除数据', f'从项目移除 {self.s.name_of(self.s.entries[i])}？\n'
+                                    '原始文件不会被删除；它的出图任务一起移除。') == QMessageBox.Yes:
+                self.s.remove_entry(i)
+
+    # ---- recipe ---------------------------------------------------------------------------------------------
+    def _scope_changed(self):
+        self.scope.setValue(self.s.scope)
+        self.refresh_recipe()
+
+    def refresh_recipe(self):
+        self._filling = True
+        self.tree.clear()
+        e = self.s.entry
+        self.add_btn.setEnabled(e is not None)
+        follows = bool(e and e.template)
+        self.scope.setVisible(follows)
+        if e is None:
+            self.scope_note.setText('')
+            self._filling = False
+            return
+        if follows:
+            n = self.s.template_users(e.template)
+            self.scope_note.setText(f'跟随模板 {e.template}（{n} 个数据在用）。改模板会影响它们全部；'
+                                    '“仅此数据”的改动存为这份数据的覆盖。' if self.s.scope == 'template' else
+                                    f'改动只对 {self.s.name_of(e)} 成立，存为覆盖，优先于模板 {e.template}。')
+        else:
+            self.scope_note.setText('独立处理链：改动只影响这份数据。')
+        try:
+            wl_unit = self.s.raw().wl_unit
+        except Exception:
+            wl_unit = 'nm'
+        steps = self.s.ordered_steps()
+        by_stage = {}
+        for st in steps:
+            by_stage.setdefault(STEPS[st['step']].stage, []).append(st)
+        bold = QFont(); bold.setPointSizeF(8.5); bold.setBold(True)
+        for stage in STAGES:
+            if stage not in by_stage:
+                continue
+            h = QTreeWidgetItem([STAGE_TITLES[stage], '']); h.setFlags(Qt.ItemIsEnabled)
+            h.setFont(0, bold); h.setForeground(0, QBrush(QColor(style.TEXT_2)))
+            self.tree.addTopLevelItem(h)
+            for st in by_stage[stage]:
+                name = st['step']
+                params = {**STEPS[name].defaults, **(st.get('params') or {})}
+                it = QTreeWidgetItem([STEPS[name].title, ''])
+                it.setData(0, Qt.UserRole, name)
+                it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable | Qt.ItemIsSelectable)
+                it.setCheckState(0, Qt.Checked if st.get('enabled', True) else Qt.Unchecked)
+                it.setToolTip(0, step_detail(name, params, wl_unit))
+                detail = step_detail(name, params, wl_unit)
+                it.setText(0, f'{STEPS[name].title}\n{detail}' if detail else STEPS[name].title)
+                if self.s.overridden(name):
+                    it.setText(1, '仅此数据'); it.setForeground(1, QBrush(QColor(style.WARN)))
+                    f = it.font(1); f.setPointSizeF(8); f.setBold(True); it.setFont(1, f)
+                if not st.get('enabled', True):
+                    it.setForeground(0, QBrush(QColor(style.TEXT_3)))
+                self.tree.addTopLevelItem(it)
+        if not steps:
+            it = QTreeWidgetItem(['（空的处理链：用“添加步骤”）', '']); it.setFlags(Qt.NoItemFlags)
+            self.tree.addTopLevelItem(it)
+        self._filling = False
+
+    def _checked(self, item, col):
+        if self._filling or col != 0:
+            return
+        name = item.data(0, Qt.UserRole)
+        if name:
+            on = item.checkState(0) == Qt.Checked
+            self._skip_click = True          # the click that toggled the box must not open the step
+            QTimer.singleShot(0, lambda: self.s.set_enabled(name, on))
+
+    def _clicked(self, item, col):
+        if getattr(self, '_skip_click', False):
+            self._skip_click = False
+            return
+        name = item.data(0, Qt.UserRole)
+        if name:
+            self.stepClicked.emit(name)
+
+    def _fill_add_menu(self):
+        self.add_menu.clear()
+        e = self.s.entry
+        if e is None:
+            return
+        try:
+            kind = self.s.raw().kind
+        except Exception:
+            kind = 'TA'
+        have = {st['step'] for st in self.s.ordered_steps()}
+        for stage in STAGES:
+            names = [n for n in STEP_ORDER if STEPS[n].stage == stage and kind in STEPS[n].kinds and n not in have]
+            if not names:
+                continue
+            self.add_menu.addSection(STAGE_TITLES[stage])
+            for n in names:
+                act = self.add_menu.addAction(STEPS[n].title)
+                act.triggered.connect(lambda _=False, n=n: self._add(n))
+
+    def _add(self, name):
+        self.s.add_step(name)
+        self.stepClicked.emit(name)
+
+    def _step_menu(self, pos):
+        item = self.tree.itemAt(pos)
+        name = item.data(0, Qt.UserRole) if item else None
+        if not name:
+            return
+        m = QMenu(self)
+        where = f'模板 {self.s.entry.template}' if self.s.entry.template else '处理链'
+        rm = m.addAction(f'从{where}移除')
+        clear = m.addAction('清除这份数据的覆盖') if self.s.overridden(name) else None
+        act = m.exec(self.tree.viewport().mapToGlobal(pos))
+        if act == rm:
+            self.s.remove_step(name)
+        elif clear is not None and act == clear:
+            self.s.clear_override(name)

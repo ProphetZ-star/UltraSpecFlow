@@ -1,0 +1,441 @@
+"""Processing steps and the recipe that chains them.
+
+A step is a pure function Dataset → Dataset with keyword parameters; it never changes its input and adds one
+log line saying what it did and what it found. A recipe is an ordered list of {step, params, enabled}; it is
+saved as JSON, can be re-applied to any number of datasets, and is the only way processing happens, so what a
+view shows, what a fit uses and what a figure exports are the same data.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+from pathlib import Path
+import numpy as np
+from scipy.ndimage import median_filter
+
+from .model import Dataset, _quiet
+
+HC_EV_NM = 1239.841984
+
+
+# Physical stages, run in this order. The order inside a stage is fixed too (the order the steps are defined
+# below), so a recipe is a set of switched-on steps with parameters, never an ordering the user can get wrong:
+# no pre-t0 background before time zero is known, no denoising before masking, no binning after nm → eV.
+#   calibration instrument corrections of the raw counts: recorded background, then intensity response R(λ)
+#   quality     which rounds and points count
+#   time        time zero and chirp (these set the time axis per column; they never resample the data)
+#   background  offsets, measured relative to each column's time zero
+#   region      masks and crops
+#   grid        binning, denoising, units and axis conversions
+STAGES = ('calibration', 'quality', 'time', 'background', 'region', 'grid')
+STAGE_TITLES = {'calibration': '仪器校正', 'quality': '质量筛选', 'time': '时间零点与啁啾', 'background': '背景',
+                'region': '区域', 'grid': '网格与单位'}
+
+
+@dataclass(frozen=True)
+class Step:
+    name: str
+    func: object
+    title: str                  # 界面上显示的中文名
+    stage: str
+    defaults: dict
+    kinds: tuple = ('TA', 'TRPL')
+    once: bool = True           # at most one entry of this step per recipe
+    order: int = 0              # position in the fixed run order
+
+
+STEPS: dict[str, Step] = {}
+
+
+def step(name, title, stage, kinds=('TA', 'TRPL'), once=True, **defaults):
+    if stage not in STAGES:
+        raise ValueError(stage)
+    def register(func):
+        STEPS[name] = Step(name, func, title, stage, defaults, kinds, once)
+        return func
+    return register
+
+
+def run_rank(name: str) -> tuple:
+    """Where a step runs: by stage, then by its place in the stage's fixed order."""
+    return STAGES.index(STEPS[name].stage), STEP_ORDER.index(name)
+
+
+# ---- calibration (Kerr-gated TRPL: the importer leaves these to the recipe so they stay changeable) ----------
+
+@step('subtract_recorded_background', '扣除记录背景', 'calibration', kinds=('TRPL',), source='auto')
+def subtract_recorded_background(ds, source='auto'):
+    """Subtract the background the instrument recorded: 'recorded' (the background spectrum, raw counts per
+    exposure), 'frame_baseline' (each frame's lowest-5 % baseline, averaged like the data) or 'auto' (recorded if
+    the file has one, else the frame baseline). Values stay in counts per second."""
+    exposure = float(ds.meta.get('exposure_s') or 1.0)
+    if source == 'auto':
+        source = 'recorded' if 'background' in ds.aux else 'frame_baseline'
+    if source == 'recorded':
+        if 'background' not in ds.aux:
+            raise ValueError('The file has no recorded background')
+        base = np.asarray(ds.aux['background'], float)[None, None, :] / exposure
+        note = 'Subtracted the recorded background spectrum'
+    elif source == 'frame_baseline':
+        if 'frame_baseline' not in ds.aux:
+            raise ValueError('No frame baselines (import the raw frames again)')
+        base = np.asarray(ds.aux['frame_baseline'], float)[:, :, None] / exposure
+        note = 'Subtracted each frame\'s lowest-5 % baseline (mean over the frames of each point)'
+    else:
+        raise ValueError("source must be 'auto', 'recorded' or 'frame_baseline'")
+    return ds.with_(note, data=ds.data - base, meta={**ds.meta, 'background_subtracted': source})
+
+
+@step('apply_response', '强度响应校正 R(λ)', 'calibration', kinds=('TRPL',), file=None)
+def apply_response(ds, file=None):
+    """Divide by the intensity response R(λ): the one stored in the file, or a two-column file (wavelength in
+    nm, response) given here, interpolated onto the wavelengths. Pixels where R ≤ 0 or undefined become NaN.
+    The signal unit becomes a.u. Without either, nothing changes (the log says so), so the Kerr template works
+    on files without a response too."""
+    if file:
+        from .io.matrix import read_columns
+        rw, rv = read_columns(file)
+        order = np.argsort(rw)
+        r = np.interp(ds.wl, rw[order], rv[order], left=np.nan, right=np.nan)
+        note = f'Divided by the intensity response from {Path(file).name}'
+    else:
+        if 'response' not in ds.aux:      # a template step on a file without one: say so, change nothing
+            return ds.with_('Intensity response: none stored with the data and no file given; not applied')
+        r = np.asarray(ds.aux['response'], float)
+        note = 'Divided by the intensity response stored with the data'
+    good = np.isfinite(r) & (r > 0)
+    data = np.full_like(ds.data, np.nan)
+    data[:, :, good] = ds.data[:, :, good] / r[good]
+    from .model import Signal
+    return ds.with_(note + f' ({int((~good).sum())} pixel(s) without a response set to NaN)', data=data,
+                    signal=Signal(ds.signal.name, 'a.u.'), aux={**ds.aux, 'response_used': r})
+
+
+# ---- quality -------------------------------------------------------------------------------------------------
+
+def round_correlation(ds: Dataset) -> np.ndarray:
+    """Pearson correlation of each round with the median of all rounds, over points finite in both."""
+    ref = np.nanmedian(ds.data, axis=0) if ds.n_rounds > 1 else ds.data[0]
+    out = np.full(ds.n_rounds, np.nan)
+    for r in range(ds.n_rounds):
+        a, b = ds.data[r].ravel(), ref.ravel()
+        ok = np.isfinite(a) & np.isfinite(b)
+        if ok.sum() > 2 and np.std(a[ok]) > 0 and np.std(b[ok]) > 0:
+            out[r] = float(np.corrcoef(a[ok], b[ok])[0, 1])
+    return out
+
+
+@step('select_rounds', '轮次 / 扫描选择', 'quality', rounds=None, min_correlation=None)
+def select_rounds(ds, rounds=None, min_correlation=None):
+    used = np.ones(ds.n_rounds, bool)
+    if rounds is not None:
+        used = np.isin(np.arange(ds.n_rounds), list(rounds))
+    corr = round_correlation(ds)
+    if min_correlation is not None and ds.n_rounds > 1:
+        used &= ~(corr < float(min_correlation))
+    if not used.any():
+        raise ValueError('No round left: relax the selection')
+    dropped = [r for r in range(ds.n_rounds) if not used[r]]
+    corr_txt = ', '.join(f'#{r + 1}: {c:.3f}' for r, c in enumerate(corr) if np.isfinite(c))
+    return ds.with_(f'Rounds used {len(ds.data) - len(dropped)}/{ds.n_rounds}'
+                    + (f', dropped {", ".join("#" + str(r + 1) for r in dropped)}' if dropped else '')
+                    + (f'; correlation with median {corr_txt}' if ds.n_rounds > 1 else ''), round_used=used)
+
+
+@step('despike', '去尖峰', 'quality', size=5, threshold=6.0)
+def despike(ds, size=5, threshold=6.0):
+    """Replace points that stand out from a running median along the spectrum by more than `threshold` robust
+    standard deviations (1.4826 × MAD of that spectrum's residual) with the median."""
+    data = ds.data.copy(); replaced = 0
+    finite = np.isfinite(data)
+    filled = np.where(finite, data, 0.0)
+    smooth = median_filter(filled, size=(1, 1, int(size)), mode='nearest')
+    resid = np.where(finite, data - smooth, np.nan)
+    with _quiet():
+        mad = np.nanmedian(np.abs(resid - np.nanmedian(resid, axis=2, keepdims=True)), axis=2, keepdims=True)
+    spikes = finite & (np.abs(resid) > float(threshold) * 1.4826 * np.where(mad > 0, mad, np.inf))
+    data[spikes] = smooth[spikes]; replaced = int(spikes.sum())
+    return ds.with_(f'Despike: {replaced} point(s) replaced by the running median (window {size}, {threshold} σ)', data=data)
+
+
+@step('mask_wavelengths', '光谱区域掩膜', 'region', ranges=[[395.0, 405.0]])
+def mask_wavelengths(ds, ranges=((395.0, 405.0),)):
+    data = ds.data.copy(); hit = np.zeros(len(ds.wl), bool)
+    for lo, hi in ranges:
+        hit |= (ds.wl >= min(lo, hi)) & (ds.wl <= max(lo, hi))
+    data[:, :, hit] = np.nan
+    spans = ', '.join(f'{min(a, b):g}–{max(a, b):g}' for a, b in ranges)
+    return ds.with_(f'Masked {int(hit.sum())} column(s) in {spans} {ds.wl_unit}', data=data)
+
+
+@step('crop', '裁剪', 'region', t_min=None, t_max=None, wl_min=None, wl_max=None)
+def crop(ds, t_min=None, t_max=None, wl_min=None, wl_max=None):
+    wi = np.ones(len(ds.wl), bool)
+    phys = ds.t[:, None] - ds.t_shift[None, :]          # physical time of every point
+    inside = np.ones(phys.shape, bool)
+    if t_min is not None: inside &= phys >= t_min
+    if t_max is not None: inside &= phys <= t_max
+    ti = inside.any(axis=1)                               # a row stays if any column is inside the range
+    if wl_min is not None: wi &= ds.wl >= wl_min
+    if wl_max is not None: wi &= ds.wl <= wl_max
+    if ti.sum() < 2 or wi.sum() < 1:
+        raise ValueError('Crop leaves no data')
+    def cut(k, v):
+        if k == 'frame_baseline':
+            return np.asarray(v)[:, ti]
+        return v[wi] if k != 'irf' and np.ndim(v) == 1 and len(v) == len(ds.wl) else v
+    aux = {k: cut(k, v) for k, v in ds.aux.items()}
+    return ds.with_(f'Cropped to {ti.sum()} delays × {wi.sum()} columns', t=ds.t[ti], wl=ds.wl[wi],
+                    data=ds.data[:, ti][:, :, wi], aux=aux)
+
+
+# ---- background and time zero -----------------------------------------------------------------------------
+
+@step('subtract_pre_t0', '扣除零点前背景', 'background', t_min=None, t_max=-0.5)
+def subtract_pre_t0(ds, t_min=None, t_max=-0.5):
+    """Per round and column, subtract the mean of the delays before time zero. The window is in physical time,
+    i.e. relative to each column's own t0(λ) when a chirp is set, so a chirped coherent artefact stays out."""
+    phys = ds.t[:, None] - ds.t_shift[None, :]
+    sel = phys <= t_max
+    if t_min is not None:
+        sel &= phys >= t_min
+    counts = sel.sum(axis=0)
+    if not counts.any():
+        raise ValueError(f'No delays at or before {t_max} {ds.t_unit} to average')
+    with _quiet():
+        base = np.nanmean(np.where(sel[None], ds.data, np.nan), axis=1, keepdims=True)
+    base = np.nan_to_num(base, nan=0.0)
+    empty = int((counts == 0).sum())
+    return ds.with_(f'Subtracted the mean of the delays up to {t_max} {ds.t_unit} before each column\'s t0 '
+                    f'({int(counts.min())}–{int(counts.max())} delays per column, per round)'
+                    + (f'; {empty} column(s) had none and were left as they were' if empty else ''),
+                    data=ds.data - base)
+
+
+@step('subtract_baseline', '扣除常数基线', 'background', percentile=5.0)
+def subtract_baseline(ds, percentile=5.0):
+    """A constant per spectrum: its `percentile` value (TRPL without a recorded background)."""
+    with _quiet():
+        base = np.nanpercentile(ds.data, percentile, axis=2, keepdims=True)
+    return ds.with_(f'Subtracted each spectrum\'s {percentile:g}th percentile as a constant offset',
+                    data=ds.data - np.nan_to_num(base))
+
+
+@step('shift_time', '时间零点平移', 'time', t0=0.0)
+def shift_time(ds, t0=0.0):
+    return ds.with_(f'Time zero moved to {t0:g} {ds.t_unit}', t=ds.t - float(t0))
+
+
+def chirp_curve(wl, coefficients, reference):
+    """t0(λ) = Σ c_k (λ − reference)^k, coefficients from the constant upward."""
+    x = np.asarray(wl, float) - float(reference)
+    return np.polynomial.polynomial.polyval(x, np.asarray(coefficients, float))
+
+
+@step('chirp', '啁啾校正', 'time', coefficients=[0.0], reference=550.0)
+def chirp(ds, coefficients=(0.0,), reference=550.0):
+    """Record t0(λ) as the per-column time shift (added to any shift already set). The data are not resampled:
+    single and global fits use t − t0(λ) analytically; maps, spectra and exports resample through aligned()."""
+    shift = chirp_curve(ds.wl, coefficients, reference)
+    aux = dict(ds.aux); aux['t_shift'] = ds.t_shift + shift
+    return ds.with_(f'Chirp set: t0(λ) spans {np.ptp(shift):.3g} {ds.t_unit} '
+                    f'(order {len(coefficients) - 1}, reference {reference:g} {ds.wl_unit}); data not resampled', aux=aux)
+
+
+def estimate_chirp(ds, t_window=(-1.0, 2.0), wl_step=10.0, smooth=3):
+    """Candidate t0 points: in wavelength bins of `wl_step`, the delay of the steepest change of |Z| (the
+    coherent artefact or the signal onset) inside `t_window`. Returns (wavelengths, t0, strength). With a chirp
+    already set, the points measure what remains after it."""
+    ds = ds.aligned()
+    z = ds.z
+    sel = (ds.t >= t_window[0]) & (ds.t <= t_window[1])
+    t = ds.t[sel]
+    if len(t) < 4:
+        raise ValueError('Too few delays inside the chirp window')
+    edges = np.arange(ds.wl.min(), ds.wl.max() + wl_step, wl_step)
+    out_w, out_t, out_s = [], [], []
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        cols = (ds.wl >= lo) & (ds.wl < hi)
+        if not cols.any():
+            continue
+        with _quiet():
+            trace = np.nanmean(np.abs(z[sel][:, cols]), axis=1)
+        if not np.isfinite(trace).sum() > 3:
+            continue
+        trace = np.nan_to_num(trace)
+        if smooth > 1:
+            trace = np.convolve(trace, np.ones(smooth) / smooth, mode='same')
+        slope = np.gradient(trace, t)
+        k = int(np.argmax(slope))
+        out_w.append(float(ds.wl[cols].mean())); out_t.append(float(t[k])); out_s.append(float(slope[k]))
+    return np.asarray(out_w), np.asarray(out_t), np.asarray(out_s)
+
+
+def fit_chirp(wl, t0, order=3, reference=None, clip=3.0, iterations=5):
+    """Polynomial t0(λ) through the points with iterative sigma clipping. Returns coefficients, reference, rms,
+    and the inlier mask."""
+    wl = np.asarray(wl, float); t0 = np.asarray(t0, float)
+    reference = float(np.mean(wl)) if reference is None else float(reference)
+    keep = np.isfinite(wl) & np.isfinite(t0)
+    order = int(min(order, max(0, keep.sum() - 1)))
+    coef = np.zeros(order + 1)
+    for _ in range(iterations):
+        coef = np.polynomial.polynomial.polyfit(wl[keep] - reference, t0[keep], order)
+        resid = t0 - chirp_curve(wl, coef, reference)
+        sd = np.std(resid[keep]) if keep.sum() > order + 1 else 0
+        new = keep & (np.abs(resid) <= clip * sd) if sd > 0 else keep
+        if new.sum() <= order or (new == keep).all():
+            break
+        keep = new
+    resid = t0 - chirp_curve(wl, coef, reference)
+    rms = float(np.sqrt(np.mean(resid[keep] ** 2))) if keep.any() else float('nan')
+    return [float(c) for c in coef], reference, rms, keep
+
+
+# ---- grid -----------------------------------------------------------------------------------------------------
+
+@step('bin_wavelength', '波长分箱', 'grid', factor=2)
+def bin_wavelength(ds, factor=2):
+    f = int(factor)
+    if f < 2:
+        return ds.with_('Wavelength binning: factor 1, nothing changed')
+    n = len(ds.wl) // f
+    if n < 1:
+        raise ValueError('Binning factor exceeds the number of columns')
+    with _quiet():
+        data = np.nanmean(ds.data[:, :, :n * f].reshape(ds.n_rounds, len(ds.t), n, f), axis=3)
+        wl = ds.wl[:n * f].reshape(n, f).mean(axis=1)
+        aux = {k: (np.nanmean(np.asarray(v)[:n * f].reshape(n, f), axis=1) if np.ndim(v) == 1 and len(v) == len(ds.wl) else v)
+               for k, v in ds.aux.items()}
+    return ds.with_(f'Binned {f} columns → {n} columns', wl=wl, data=data, aux=aux)
+
+
+@step('svd_denoise', 'SVD 降噪', 'grid', k=5)
+def svd_denoise(ds, k=5):
+    """Keep the first k singular components of each round. Columns that are NaN everywhere (masks) are left out
+    of the decomposition; isolated NaN points are filled for it by linear interpolation along time and are
+    NaN again afterwards, so the mask is unchanged."""
+    k = int(k); data = ds.data.copy(); filled_total = 0
+    for r in range(ds.n_rounds):
+        m = data[r]; ok = np.isfinite(m)
+        cols = ok.any(axis=0)
+        sub = m[:, cols].copy()
+        for j in range(sub.shape[1]):
+            good = np.isfinite(sub[:, j])
+            if not good.all():
+                filled_total += int((~good).sum())
+                sub[~good, j] = np.interp(ds.t[~good], ds.t[good], sub[good, j])
+        u, s, vt = np.linalg.svd(sub, full_matrices=False)
+        kk = min(k, len(s))
+        out = np.full_like(m, np.nan)
+        out[:, cols] = (u[:, :kk] * s[:kk]) @ vt[:kk]
+        data[r] = np.where(ok, out, np.nan)
+    return ds.with_(f'SVD denoise: kept {k} component(s); {filled_total} isolated NaN point(s) interpolated for the '
+                    f'decomposition only', data=data, meta={**ds.meta, 'denoised': f'SVD k = {k}'})
+
+
+@step('scale', '数值缩放', 'grid', factor=1000.0, unit='mOD')
+def scale(ds, factor=1000.0, unit='mOD'):
+    from .model import Signal
+    return ds.with_(f'Scaled by {factor:g} → {unit}', data=ds.data * float(factor), signal=Signal(ds.signal.name, unit))
+
+
+@step('to_energy', '波长 → 能量', 'grid')
+def to_energy(ds):
+    if ds.wl_unit != 'nm':
+        raise ValueError('Energy conversion needs a wavelength axis in nm')
+    energy = HC_EV_NM / ds.wl
+    order = np.argsort(energy)
+    data = ds.data[:, :, order]
+    note = 'Axis converted to photon energy (eV)'
+    if ds.kind == 'TRPL':   # spectral density: I(E) dE = I(λ) dλ, |dλ/dE| = λ² / hc
+        data = data * (ds.wl[order] ** 2 / HC_EV_NM)[None, None, :]
+        note += ' with the λ²/hc Jacobian'
+    aux = {k: (np.asarray(v)[order] if np.ndim(v) == 1 and len(v) == len(ds.wl) else v) for k, v in ds.aux.items()}
+    return ds.with_(note, wl=energy[order], wl_unit='eV', data=data, aux=aux)
+
+
+# ---- recipe ---------------------------------------------------------------------------------------------------
+
+STEP_ORDER = list(STEPS)       # definition order = run order inside a stage
+
+
+@dataclass
+class Recipe:
+    entries: list = field(default_factory=list)     # [{'step': name, 'params': {...}, 'enabled': True}]
+    name: str = ''
+
+    def add(self, name, enabled=True, **params):
+        """Add a step at its place in the fixed order (or replace the existing entry of a once-only step)."""
+        if name not in STEPS:
+            raise ValueError(f'unknown step {name!r}')
+        entry = dict(step=name, params=params, enabled=enabled)
+        if STEPS[name].once:
+            for i, e in enumerate(self.entries):
+                if e['step'] == name:
+                    self.entries[i] = entry
+                    return self
+        rank = run_rank(name)
+        pos = len(self.entries)
+        for i, e in enumerate(self.entries):
+            if run_rank(e['step']) > rank:
+                pos = i
+                break
+        self.entries.insert(pos, entry)
+        return self
+
+    def ordered(self) -> list:
+        """The entries in run order."""
+        return sorted(self.entries, key=lambda e: run_rank(e['step']))
+
+    def check(self, kind: str | None = None) -> list[str]:
+        """Problems that apply() would otherwise meet or silently work around."""
+        out = []
+        names = [e['step'] for e in self.entries]
+        for n in set(names):
+            if STEPS[n].once and names.count(n) > 1:
+                out.append(f'{STEPS[n].title} appears {names.count(n)} times')
+        if self.ordered() != self.entries:
+            out.append('Steps are out of order; they run in the fixed stage order')
+        if kind:
+            out += [f'{STEPS[n].title} does not apply to {kind}' for n in names if kind not in STEPS[n].kinds]
+        return out
+
+    def apply(self, ds: Dataset, upto: int | None = None, skip=()) -> Dataset:
+        """Run the enabled entries in run order (only the first `upto` of them, when given). `skip`: step names
+        to leave out, e.g. skip=('svd_denoise',) so fits see the undenoised data."""
+        for entry in self.ordered()[:upto]:
+            if not entry.get('enabled', True) or entry['step'] in skip:
+                continue
+            s = STEPS[entry['step']]
+            if ds.kind not in s.kinds:
+                ds = ds.with_(f'{entry["step"]}: skipped (not for {ds.kind})')
+                continue
+            ds = s.func(ds, **{**s.defaults, **entry.get('params', {})})
+        return ds
+
+    def to_json(self) -> str:
+        return json.dumps(dict(name=self.name, entries=self.entries), ensure_ascii=False, indent=1, default=_plain)
+
+    @classmethod
+    def from_json(cls, text: str) -> 'Recipe':
+        raw = json.loads(text)
+        unknown = [e['step'] for e in raw.get('entries', []) if e['step'] not in STEPS]
+        if unknown:
+            raise ValueError(f'unknown step(s) in recipe: {", ".join(unknown)}')
+        return cls(entries=raw.get('entries', []), name=raw.get('name', ''))
+
+    def save(self, path):
+        Path(path).write_text(self.to_json(), encoding='utf-8')
+
+    @classmethod
+    def load(cls, path):
+        return cls.from_json(Path(path).read_text(encoding='utf-8'))
+
+
+def _plain(value):
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, np.generic):
+        return value.item()
+    raise TypeError(f'not JSON serializable: {type(value).__name__}')

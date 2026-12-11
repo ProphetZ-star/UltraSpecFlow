@@ -1,0 +1,245 @@
+"""Explore: the processed map with a cursor, kinetics at pinned wavelengths and spectra at pinned delays."""
+from __future__ import annotations
+
+import numpy as np
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QLineEdit, QSplitter, QVBoxLayout, QWidget
+
+from trcore.export import recommended_preset
+from trcore.model import nearest
+from trcore.slices import kinetics, normalize, spectrum
+
+from .. import style
+from ..plotting import CurvePlot, MapView
+from ..widgets import Card, ChipBar, Segmented, button, field, fmt, hbox, hr, label, parse_float, sec
+from .base import Page, Switch
+
+NORM = [('none', '无'), ('peak', '峰 |Z|'), ('point', '某点'), ('area', '∫|Z|')]
+
+
+class ExplorePage(Page):
+    title = '探索'
+
+    def __init__(self, session, window):
+        super().__init__(session, window)
+        self.ds = None
+        self._entry_seen = None
+        outer = QVBoxLayout(self.center); outer.setContentsMargins(12, 12, 12, 12)
+        content = QSplitter(Qt.Vertical); content.setChildrenCollapsible(False); content.setHandleWidth(8)
+
+        self.map_card = Card('二维图')
+        self.map_btn = self.map_card.add_head(button('加入出图', 'small', self.add_map))
+        self.map = MapView(); self.map.clicked.connect(self.cursor_to)
+        self.map_card.add(self.map)
+        content.addWidget(self.map_card)
+
+        lower = QSplitter(Qt.Horizontal); lower.setChildrenCollapsible(False); lower.setHandleWidth(8)
+        self.kin_card = Card('动力学')
+        self.kin_card.add_head(button('去拟合', 'small', self.to_fit))
+        self.kin_btn = self.kin_card.add_head(button('加入出图 · linlog_kinetics', 'small', self.add_kinetics))
+        self.kin_pins = ChipBar('（还没有钉住的波长：在右侧“钉住此 λ”）')
+        self.kin_pins.toggled.connect(lambda v: self.s.toggle_pin('wl', v))
+        self.kin_pins.removed.connect(lambda v: self.s.unpin('wl', v))
+        self.kin_card.add(self.kin_pins, 0)
+        self.kin = CurvePlot(time_axis=True); self.kin_card.add(self.kin)
+        self.spec_card = Card('光谱')
+        self.spec_card.add_head(button('加入出图 · spectra_lines', 'small', self.add_spectra))
+        self.spec_pins = ChipBar('（还没有钉住的延时）')
+        self.spec_pins.toggled.connect(lambda v: self.s.toggle_pin('t', v))
+        self.spec_pins.removed.connect(lambda v: self.s.unpin('t', v))
+        self.spec_card.add(self.spec_pins, 0)
+        self.spec = CurvePlot(time_axis=False); self.spec_card.add(self.spec)
+        lower.addWidget(self.kin_card); lower.addWidget(self.spec_card)
+        content.addWidget(lower)
+        content.setSizes([430, 330])
+        self.switch = Switch(content, self.empty())
+        outer.addWidget(self.switch)
+        self._build_panel()
+
+    def _build_panel(self):
+        p = self.panel
+        p.add(sec('光标'))
+        self.cur_wl = label('', 'lbl'); self.cur_t = label('', 'lbl'); self.cur_v = label('', 'lbl')
+        p.add(hbox(label('λ'), None, self.cur_wl)); p.add(hbox(label('t'), None, self.cur_t))
+        self.cur_v_title = label('值')
+        p.add(hbox(self.cur_v_title, None, self.cur_v))
+        p.add(hbox(button('钉住此 λ', '', lambda: self.pin('wl')), button('钉住此 t', '', lambda: self.pin('t'))))
+        p.add(label('在二维图上单击移动光标。钉住的曲线显示在下方；点标签隐藏 / 显示，× 移除。', 'quiet', wrap=True))
+        p.add(hr())
+        p.add(sec('切片'))
+        self.dwl = QLineEdit('2'); self.dt = QLineEdit('5')
+        self.dwl_field = field('Δλ（±）', self.dwl)
+        p.add(hbox(self.dwl_field, field('Δt（± %）', self.dt)))
+        for w in (self.dwl, self.dt):
+            w.editingFinished.connect(self.redraw_curves)
+        p.add(label('时间轴'))
+        self.tscale = Segmented([('linear', '线性'), ('linlog', '线性–对数'), ('log', '对数')], 'linlog')
+        self.tscale.changed.connect(self.redraw)
+        p.add(self.tscale)
+        p.add(label('归一化（保留符号）'))
+        self.norm = Segmented(NORM, 'none'); self.norm.changed.connect(self.redraw_curves)
+        p.add(self.norm)
+        p.add(label('“某点”按光标位置：动力学在光标延时处，光谱在光标波长处。', 'quiet', wrap=True))
+        p.add(label('色标'))
+        self.cmode = Segmented([('auto', '自动'), ('manual', '手动')], 'auto'); self.cmode.changed.connect(self.redraw_map)
+        p.add(self.cmode)
+        self.zlo = QLineEdit(); self.zhi = QLineEdit()
+        for w in (self.zlo, self.zhi):
+            w.editingFinished.connect(self.redraw_map)
+        p.add(hbox(field('下限', self.zlo), field('上限', self.zhi)))
+        self.ev_note = p.add(label('', 'quiet', wrap=True))
+        p.end()
+
+    # ---- data -------------------------------------------------------------------------------------------------
+    def refresh(self):
+        has = self.s.entry is not None
+        self.switch.show_content(has); self.panel.setEnabled(has)
+        if not has:
+            return
+        self.ds = self.s.processed()
+        self.view = self.ds.aligned()
+        if self._entry_seen is not self.s.entry:
+            self._entry_seen = self.s.entry
+            self._default_pins()
+        wl, t = self.s.cursor
+        if wl is None or not (self.view.wl.min() <= wl <= self.view.wl.max()):
+            wl = self.s.pins_wl[0][0] if self.s.pins_wl else float(np.median(self.view.wl))
+        if t is None or not (self.view.t.min() <= t <= self.view.t.max()):
+            t = self.s.pins_t[0][0] if self.s.pins_t else float(self.view.t[len(self.view.t) // 2])
+        self.s.cursor = (wl, t)
+        u = self.ds.wl_unit
+        self.dwl_field.findChild(type(label(''))).setText(f'Δλ（± {u}）')
+        self.ev_note.setText('光谱轴单位由处理链决定。要用 eV：在预处理“网格与单位”加“波长 → 能量”'
+                             + ('（TRPL 会乘 λ²/hc）' if self.ds.kind == 'TRPL' else '') + '，切片宽度随之按 eV 输入。')
+        self.map_btn.setText('加入出图 · ta_map（' + ('顺序色标' if self.ds.kind == 'TRPL' else '发散色标') + '）')
+        self.redraw()
+
+    def _default_pins(self):
+        if self.s.pins_wl or self.s.pins_t:
+            return
+        z = np.abs(np.nan_to_num(self.view.z))
+        if not z.size:
+            return
+        j = int(np.argmax(np.mean(z, axis=0)))     # strongest column on average, not a single noisy point
+        self.s.pins_wl.append([float(round(self.view.wl[j], 1)), False])
+        tmax = float(self.view.t.max())
+        for t in (0.5, 5.0, 50.0, 500.0):
+            if t < tmax * 0.8:
+                self.s.pins_t.append([float(self.view.t[nearest(self.view.t, t)]), False])
+
+    def redraw(self, *_):
+        self.map.set_scale(self.tscale.value()); self.kin.set_scale(self.tscale.value())
+        self.redraw_map(); self.redraw_curves()
+
+    def levels(self):
+        if self.cmode.value() == 'manual':
+            try:
+                lo, hi = parse_float(self.zlo.text()), parse_float(self.zhi.text())
+                if hi > lo:
+                    return (lo, hi)
+            except ValueError:
+                pass
+        return None
+
+    def redraw_map(self, *_):
+        if self.ds is None:
+            return
+        self.map_card.setTitle(f'二维图 · {self.view.signal.label}' + (' · 已按 t₀(λ) 对齐' if self.ds.has_shift else ''))
+        self.map.set_data(self.view, self.levels())
+        if self.cmode.value() == 'auto':
+            lv = self.map.image.getLevels()
+            if lv is not None:
+                self.zlo.setText(fmt(lv[0], 3)); self.zhi.setText(fmt(lv[1], 3))
+        self._cursor_ui()
+
+    def _cursor_ui(self):
+        wl, t = self.s.cursor
+        self.map.set_cursor(wl, t)
+        v = self.view
+        i, j = nearest(v.t, t), nearest(v.wl, wl)
+        self.cur_wl.setText(f'{fmt(v.wl[j], 5)} {v.wl_unit}'); self.cur_t.setText(f'{fmt(v.t[i], 4)} {v.t_unit}')
+        self.cur_v_title.setText(v.signal.name); self.cur_v.setText(f'{fmt(v.z[i, j], 4)} {v.signal.unit}')
+        self.kin.set_marker(t); self.spec.set_marker(wl)
+
+    def _widths(self):
+        try:
+            dwl = max(parse_float(self.dwl.text()), 0.0)
+        except ValueError:
+            dwl = 2.0
+        try:
+            dt = max(parse_float(self.dt.text()), 0.0) / 100
+        except ValueError:
+            dt = 0.05
+        return dwl, dt
+
+    def redraw_curves(self, *_):
+        if self.ds is None:
+            return
+        dwl, dt = self._widths()
+        wl_c, t_c = self.s.cursor
+        mode = self.norm.value()
+        unit = self.ds.wl_unit
+        self.kin.reset(); self.spec.reset()
+        self.kin_pins.set_pins(self.s.pins_wl, unit, style.PIN_COLORS)
+        self.spec_pins.set_pins(self.s.pins_t, self.ds.t_unit, style.PIN_COLORS)
+        problems = []
+
+        def norm(x, y, at):
+            try:
+                return normalize(x, y, mode, at)[0]
+            except ValueError as exc:
+                problems.append(str(exc)); return y
+
+        for i, (w, hidden) in enumerate(self.s.pins_wl):
+            if not hidden:
+                k = kinetics(self.ds, w, dwl)
+                self.kin.line(k['t'], norm(k['t'], k['y'], t_c), style.PIN_COLORS[i % len(style.PIN_COLORS)], 1.5)
+        if not any(abs(w - wl_c) <= max(dwl, 1e-9) for w, _ in self.s.pins_wl):
+            k = kinetics(self.ds, wl_c, dwl)
+            self.kin.line(k['t'], norm(k['t'], k['y'], t_c), style.TEXT, 1.0, dash=True)
+        for i, (t, hidden) in enumerate(self.s.pins_t):
+            if not hidden:
+                sp = spectrum(self.ds, t, dt)
+                self.spec.line(sp['wl'], norm(sp['wl'], sp['y'], wl_c), style.PIN_COLORS[i % len(style.PIN_COLORS)], 1.5)
+        if not any(abs(t - t_c) <= max(abs(t_c) * dt, 1e-9) for t, _ in self.s.pins_t):
+            sp = spectrum(self.ds, t_c, dt)
+            self.spec.line(sp['wl'], norm(sp['wl'], sp['y'], wl_c), style.TEXT, 1.0, dash=True)
+        ylab = self.ds.signal.label if mode == 'none' else f'{self.ds.signal.name}（归一化）'
+        self.kin.getPlotItem().getAxis('left').setLabel(ylab); self.spec.getPlotItem().getAxis('left').setLabel(ylab)
+        self.kin.getPlotItem().getAxis('bottom').setLabel(f'Delay ({self.ds.t_unit})')
+        self.spec.getPlotItem().getAxis('bottom').setLabel(f'λ ({unit})')
+        self.kin_card.setTitle(f'动力学 · λ ± {fmt(dwl)} {unit}' + ('（虚线：光标）'))
+        self.spec_card.setTitle(f'光谱 · t ± {fmt(dt * 100)} %（虚线：光标）')
+        self.kin_btn.setText('加入出图 · ' + recommended_preset('kinetics', self.ds.kind))
+        if problems:
+            self.s.message.emit('归一化：' + problems[0])
+        self._cursor_ui()
+
+    # ---- actions ----------------------------------------------------------------------------------------------
+    def cursor_to(self, wl, t):
+        self.s.cursor = (wl, t)
+        self.redraw_curves()
+
+    def pin(self, axis):
+        wl, t = self.s.cursor
+        if axis == 'wl':
+            self.s.pin('wl', float(round(self.view.wl[nearest(self.view.wl, wl)], 2)))
+        else:
+            self.s.pin('t', float(self.view.t[nearest(self.view.t, t)]))
+
+    def to_fit(self):
+        self.s.fit_center = self.s.cursor[0]
+        self.win.show_page('fit')
+
+    def add_map(self):
+        self.s.add_figure('map', {}, '二维图', options=dict(zlim=list(self.levels()) if self.levels() else None))
+
+    def add_kinetics(self):
+        dwl, _ = self._widths()
+        wls = [w for w, h in self.s.pins_wl if not h] or [round(self.s.cursor[0], 2)]
+        self.s.add_figure('kinetics', dict(wavelengths=wls, half_width=dwl), '动力学')
+
+    def add_spectra(self):
+        _, dt = self._widths()
+        ts = [t for t, h in self.s.pins_t if not h] or [self.s.cursor[1]]
+        self.s.add_figure('spectra', dict(delays=ts, rel_width=dt, normalize=self.norm.value() != 'none'), '多延时光谱')
