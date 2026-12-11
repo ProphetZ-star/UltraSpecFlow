@@ -100,6 +100,19 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         a = QAction('退出', self); a.triggered.connect(self.close); m.addAction(a)
 
+        edits = self.menuBar().addMenu('编辑')
+        undo = edits.addAction('撤销')
+        redo = edits.addAction('重做')
+        undo.setShortcut('Ctrl+Z')
+        redo.setShortcut('Ctrl+Y')
+        undo.triggered.connect(self.s.undo)
+        redo.triggered.connect(self.s.redo)
+        def update_history():
+            undo.setEnabled(bool(self.s._undo))
+            redo.setEnabled(bool(self.s._redo))
+        self.s.historyChanged.connect(update_history)
+        update_history()
+
     def _status(self):
         sb = self.statusBar()
         self.msg = QLabel(''); sb.addWidget(self.msg, 1)
