@@ -65,6 +65,7 @@ class ImportPage(Page):
         self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels(['文件', '识别', '通量 (µJ cm⁻²)', '温度 (K)', '状态'])
         self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(23)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(0, QHeaderView.Stretch)
@@ -93,9 +94,10 @@ class ImportPage(Page):
 
         split = QSplitter(Qt.Vertical); split.setChildrenCollapsible(False)
         split.addWidget(self.queue); split.addWidget(self.preview)
-        split.setSizes([220, 380])
+        split.setSizes([155, 445])
         lay.addWidget(split, 1)
         self._build_panel()
+        self.update_format_fields()
 
     # ---- right panel ------------------------------------------------------------------------------------------
     def _build_panel(self):
@@ -108,11 +110,12 @@ class ImportPage(Page):
         self.signal = QComboBox()
         for text, *_ in SIGNALS:
             self.signal.addItem(text)
-        p.add(field('信号类型（矩阵文件）', self.signal))
+        self.matrix_fields = []
+        self.matrix_fields.append(p.add(field('信号类型（矩阵文件）', self.signal)))
         self.orient = QComboBox()
         for key, text in [('auto', '自动'), ('rows_are_delays', '行 = 延时'), ('columns_are_delays', '列 = 延时')]:
             self.orient.addItem(text, key)
-        p.add(field('轴方向（矩阵文件）', self.orient))
+        self.matrix_fields.append(p.add(field('轴方向（矩阵文件）', self.orient)))
         self.t_unit = QComboBox()
         for key, text in [('auto', '自动'), ('fs', 'fs'), ('ps', 'ps'), ('ns', 'ns')]:
             self.t_unit.addItem(text, key)
@@ -122,17 +125,17 @@ class ImportPage(Page):
         for w in (self.t_unit, self.wl_unit):
             w.setToolTip('自动：按表头写的单位；没写时时间按 ps、光谱轴按 nm，预览会写明是不是“假定”的')
             w.setMinimumContentsLength(4); w.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        p.add(hbox(field('时间单位', self.t_unit), field('光谱轴单位', self.wl_unit)))
+        self.matrix_fields.append(p.add(hbox(field('时间单位', self.t_unit), field('光谱轴单位', self.wl_unit))))
         p.add(hr())
-        p.add(sec('Kerr 逐帧筛选'))
+        self.kerr_fields = [p.add(sec('Kerr 逐帧筛选'))]
         self.k_sat = checkbox('剔除饱和像素', True)
         self.k_unstable = checkbox('剔除 CCD 温度未稳定的帧')
         self.k_pos = QLineEdit(); self.k_pos.setPlaceholderText('空 = 不按位移剔除')
         for w in (self.k_sat, self.k_unstable):
-            p.add(w)
-        p.add(field('位移容差 (µm)', self.k_pos))
-        p.add(label('这三项需要单帧数据，所以在导入时完成；阈值存进项目，改了会重读原始帧。'
-                    '扣背景和除 R(λ) 在处理链的“仪器校正”里。', 'quiet', wrap=True))
+            self.kerr_fields.append(p.add(w))
+        self.kerr_fields.append(p.add(field('位移容差 (µm)', self.k_pos)))
+        self.kerr_fields.append(p.add(label('这三项需要单帧数据，所以在导入时完成；阈值存进项目，改了会重读原始帧。'
+                    '扣背景和除 R(λ) 在处理链的“仪器校正”里。', 'quiet', wrap=True)))
         p.add(hr())
         p.add(sec('元数据 · 应用到这次导入的全部文件'))
         self.sample = QLineEdit(); p.add(field('样品', self.sample))
@@ -282,8 +285,16 @@ class ImportPage(Page):
             self._previews[key] = load(path, imp, **opts)
         return self._previews[key]
 
+    def update_format_fields(self, path=None):
+        fmt = self.importer(path) if path else self.fmt.currentData()
+        for w in self.kerr_fields:
+            w.setVisible(fmt == 'kerr_h5')
+        for w in self.matrix_fields:
+            w.setVisible(fmt != 'kerr_h5')
+
     def preview_selected(self):
         sel = self.table.selectionModel().selectedRows() if self.table.selectionModel() else []
+        self.update_format_fields(self.rows[sel[0].row()]["path"] if sel else None)
         if not sel:
             return
         r = self.rows[sel[0].row()]

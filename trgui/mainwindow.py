@@ -91,6 +91,11 @@ class MainWindow(QMainWindow):
 
     def _menus(self):
         m = self.menuBar().addMenu('文件')
+        view = self.menuBar().addMenu('视图')
+        sidebar = view.addAction('显示数据栏')
+        sidebar.setCheckable(True)
+        sidebar.setChecked(True)
+        sidebar.toggled.connect(self.sidebar.setVisible)
         for text, key, slot in [('新建项目', QKeySequence.New, self.new_project), ('打开项目…', QKeySequence.Open, self.open_project),
                                 ('保存', QKeySequence.Save, self.save_project), ('另存为…', QKeySequence.SaveAs, self.save_as)]:
             a = QAction(text, self); a.setShortcut(key); a.triggered.connect(slot); m.addAction(a)
@@ -99,6 +104,11 @@ class MainWindow(QMainWindow):
         m.addAction(a)
         m.addSeparator()
         a = QAction('退出', self); a.triggered.connect(self.close); m.addAction(a)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, 'pages') and 'fig' in self.pages:
+            self.pages['fig'].layout_preview()
 
     def _status(self):
         sb = self.statusBar()
