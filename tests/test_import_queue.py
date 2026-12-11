@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from trgui.session import Session
 from trgui.app import make_app
 from trgui.mainwindow import MainWindow
@@ -51,3 +53,67 @@ def test_replacement_during_reimport_keeps_old_entry(tmp_path):
     with pytest.raises(ValueError, match='源文件'):
         session.accept_import(entry, result, 'matrix', {'t_unit': 'ns'})
     assert entry.sha256 == old_hash and entry.import_options == {}
+
+
+def test_preview_after_removal_and_import_settings_while_busy(tmp_path):
+    import time
+    from threading import Event
+    app = make_app([])
+    win = MainWindow()
+    p, s = win.pages['import'], win.s
+    files = [tmp_path / (name + '.csv') for name in ('first', 'second')]
+    for file in files:
+        file.write_text('Delay (ps),500,600\n0,1,1\n1,2,2\n')
+    read = s.read_source
+    release, started = Event(), Event()
+    messages = []
+    s.message.connect(messages.append)
+
+    def settle(check):
+        stop = time.monotonic() + 8
+        while not check() and time.monotonic() < stop:
+            app.processEvents()
+            time.sleep(.005)
+        assert check()
+
+    def delayed(path, kind, opts, cancel=None):
+        if (Path(path) == files[0] and cancel is None) or cancel is not None:
+            started.set()
+            assert release.wait(7)
+            if cancel is None:
+                raise ValueError('obsolete-preview')
+        return read(path, kind, opts, cancel)
+
+    try:
+        s.read_source = delayed
+        p.add_files(files)
+        p.table.selectRow(0)
+        settle(started.is_set)
+        p.remove_selected()
+        if p._selected() is None:
+            p.table.selectRow(0)
+        settle(lambda: 'second.csv' in p.pv_log.toolTip())
+        release.set()
+        settle(lambda: not s._busy)
+        assert p.pv_name.text() == 'second.csv'
+        assert all('obsolete-preview' not in x for x in messages)
+        assert not p.pv_error.text()
+        release.clear(); started.clear()
+        p.do_import()
+        settle(started.is_set)
+        assert not p.t_unit.isEnabled() and p.cancel_btn.isEnabled()
+        p.t_unit.setCurrentIndex(p.t_unit.findData('ns'))
+        assert p.t_unit.currentData() == 'auto'
+        release.set()
+        settle(lambda: not s._busy and p._cancel is None)
+        assert s.raw().t.max() == 1
+        assert p.rows[0]['opts'] == s.entry.import_options
+        p.clear_queue()
+        assert p.pv_name.text() == p.pv_summary.text() == p.pv_log.text() == p.pv_log.toolTip() == ''
+    finally:
+        release.set()
+        QThreadPool.globalInstance().waitForDone(10000)
+        app.processEvents()
+        s.dirty = False
+        win.close(); win.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)

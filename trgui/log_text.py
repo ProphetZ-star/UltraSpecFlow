@@ -14,6 +14,8 @@ def _units(note):
 
 
 _RULES = [
+    (r"Baseline window contains fewer than two usable delays \(upper edge (.+)\): offset fitted freely",
+     r"基线窗内有效延时不足两个（上界 \1 ps），本次偏置已改为自由拟合"),
     (r"Subtracted the recorded background spectrum", "已扣除仪器记录的背景光谱"),
     (r"Subtracted each frame's lowest-5 % baseline \(mean over the frames of each point\)", "已扣除逐帧最低 5% 基线，每个时间点按帧取均值"),
     (r"Intensity response: none stored with the data and no file given; not applied", "数据未附强度响应，也未指定响应文件，已跳过校正"),

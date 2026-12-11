@@ -59,3 +59,65 @@ def test_fit_page_reads_old_offset_settings():
         page.apply_settings(dict(page.settings(), offset=old))
         assert page.offset.currentData() == new
     win.s.dirty = False; win.close()
+
+
+def test_manual_baseline_and_initial_time_zero():
+    t, y = _trace()
+    fitted = fit_trace(t, y, initial={'t0': -.4, 'fwhm': .2}, fit_t0=False)
+    assert fitted.settings['pre_t0']['edge'] == pytest.approx(-.8)
+    r = fit_trace(t, y, baseline_range=(-2, -1), t_range=(1, 20))
+    assert r.settings['pre_t0']['dropped_delays'] == []
+    assert r.values['offset'] == pytest.approx(y[(t >= -2) & (t <= -1)].mean())
+    with pytest.raises(ValueError, match='Baseline window'):
+        fit_trace(t, y, baseline_range=(-1, .2))
+
+
+@pytest.mark.parametrize('jitter', [0., .001])
+def test_bipolar_baseline_does_not_trim_one_side(jitter):
+    t, y = _trace()
+    mask = t < -.2
+    before = np.sin(np.arange(mask.sum())) * jitter
+    before[-3:] = [-.7, 0., .7]
+    y[mask] = before
+    r = fit_trace(t, y, n=1)
+    assert r.settings['pre_t0']['dropped'] == 0
+    assert r.values['offset'] == pytest.approx(before.mean())
+
+
+def test_offset_controls_after_a_completed_fit(tmp_path):
+    from PySide6.QtWidgets import QCheckBox
+    from PySide6.QtCore import QCoreApplication, QEvent, QThreadPool
+    from trgui.app import make_app
+    from trgui.mainwindow import MainWindow
+    from trgui.pages.fit import FIX_COL
+    app = make_app([])
+    win = MainWindow()
+    t, y = _trace()
+    file = tmp_path / 'trace.csv'
+    np.savetxt(file, np.column_stack((t, y)), delimiter=',', header='Delay (ps),550', comments='')
+    win.s.add_entry(file, 'matrix', {}, '', {})
+    win.s.set_current(0)
+    win.show_page('fit')
+    page = win.pages['fit']
+    page.center_wl.setText('550')
+
+    def fit():
+        page.run()
+        assert QThreadPool.globalInstance().waitForDone(15000)
+        app.processEvents()
+        assert page.result is not None
+        return page.table.cellWidget(page.table.rowCount()-1, FIX_COL).findChild(QCheckBox)
+
+    assert fit().isChecked()
+    page.offset.setCurrentIndex(page.offset.findData('free'))
+    assert not fit().isChecked() and 'offset' not in page.result.fixed
+    page.offset.setCurrentIndex(page.offset.findData('pre_t0'))
+    page.base_lo.setText('-8'); page.base_hi.setText('-7')
+    assert not fit().isChecked()
+    assert page.result.settings['offset'] == 'free'
+    assert '自由拟合' in page.warn.text()
+    assert '自由拟合' in page.table.item(page.table.rowCount()-1, 1).text()
+    assert win.s.entry.analysis['fit']['pre_t0']['points'] == 0
+    win.s.dirty = False
+    win.close(); win.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)

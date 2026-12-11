@@ -179,40 +179,57 @@ OFFSETS = ('pre_t0', 'free', 'none')
 
 
 def fit_trace(t, y, sigma=None, model='exp', n=2, fwhm=0.1, fit_fwhm=False, t0=0.0, fit_t0=True, offset='pre_t0',
-              t_range=None, initial=None, fixed=None, weights='sigma', irf=None) -> FitResult:
+              t_range=None, initial=None, fixed=None, weights='sigma', irf=None, baseline_range=None) -> FitResult:
     """Fit y(t). fixed: names held at their initial value. weights: 'sigma' (use sigma where finite), 'poisson'
     (1/√|y|, for raw counts) or 'none'. irf: a measured IRF as (t, y) on the same time axis (then fwhm is
     reported as the IRF's equivalent width and not fitted). offset: 'pre_t0' (fixed at the mean of the points
     before t0 − 2·FWHM, from the whole trace, not only t_range; a free offset with a warning when fewer than two
-    points are there), 'free', or 'none'; True / False mean 'free' / 'none' (projects saved before 2026-12-11)."""
+    points are there), 'free', or 'none'; True / False mean 'free' / 'none' (projects saved before 2026-12-11).
+    baseline_range: optional inclusive (lo, hi) before the initial t0, averaged without trimming."""
     kernel = irf_kernel(*irf) if irf is not None else None
+    initial = dict(initial or {})
+    t0 = float(initial.get('t0', t0))
+    fwhm = float(initial.get('fwhm', fwhm))
     if kernel:
+        initial.pop('fwhm', None)
         fwhm, fit_fwhm = kernel['fwhm_equiv'], False
     t = np.asarray(t, float); y = np.asarray(y, float)
     sel = np.isfinite(t) & np.isfinite(y)
     offset = {True: 'free', False: 'none', None: 'none'}.get(offset, offset)
     if offset not in OFFSETS:
         raise ValueError(f'offset must be one of {", ".join(OFFSETS)}')
+    requested_offset = offset
     notes, pre_t0 = [], None
     if offset == 'pre_t0':
-        edge = float(t0) - 2 * max(float(fwhm), 0.0)      # before the instrument response reaches the signal
-        pick = sel & (t < edge)
+        # Select once, before optimization. A manual window averages exactly the chosen samples.
+        edge = t0 - 2 * max(fwhm, 0.0)
+        if baseline_range is None:
+            pick = sel & (t < edge)
+        else:
+            lo, hi = map(float, baseline_range)
+            if not np.isfinite([lo, hi]).all() or not lo < hi < t0:
+                raise ValueError('Baseline window must have two increasing finite bounds before initial t0')
+            pick = sel & (t >= lo) & (t <= hi)
+            edge = hi
+        times = np.sort(t[pick], kind='stable')
         vals = y[pick][np.argsort(t[pick], kind='stable')]
-        # the last points before the edge can already be on the rise (a response wider than the FWHM given):
-        # drop the run of points next to the edge that lie more than 5 robust σ (1.4826 × MAD) from the median;
-        # an outlier further back is noise and stays in the mean
-        base = vals
-        if len(vals):
-            med = float(np.median(vals)); mad = 1.4826 * float(np.median(np.abs(vals - med)))
-            far = np.abs(vals - med) > 5 * mad
-            n_rise = len(vals) - (int(np.flatnonzero(~far)[-1]) + 1 if (~far).any() else 0)
-            base = vals[:len(vals) - n_rise]
-        if len(base) >= 2:
-            pre_t0 = dict(value=float(np.mean(base)), points=int(len(base)), dropped=int(len(vals) - len(base)),
-                          edge=edge)
+        used = len(vals)
+        if used >= 3 and baseline_range is None:
+            med = np.median(vals)
+            threshold = 5 * 1.4826 * np.median(np.abs(vals - med))
+            delta = vals - med
+            # A zero noise scale or excursions of both signs cannot identify a one-sided onset.
+            if threshold > np.finfo(float).eps * np.max(np.abs(vals)) and not (
+                    np.any(delta > threshold) and np.any(delta < -threshold)):
+                while used and abs(delta[used - 1]) > threshold:
+                    used -= 1
+        pre_t0 = dict(points=used, dropped=len(vals) - used, edge=edge, range=baseline_range,
+                      candidate_delays=times.tolist(), dropped_delays=times[used:].tolist())
+        if used >= 2:
+            pre_t0['value'] = float(vals[:used].mean())
         else:
             offset = 'free'
-            notes.append(f'Fewer than two delays before t0 − 2·FWHM ({edge:.3g}) for the offset: fitted freely')
+            notes.append(f'Baseline window contains fewer than two usable delays (upper edge {edge:.6g}): offset fitted freely')
     if t_range is not None:
         lo, hi = t_range
         if lo is not None: sel &= t >= lo
@@ -260,7 +277,9 @@ def fit_trace(t, y, sigma=None, model='exp', n=2, fwhm=0.1, fit_fwhm=False, t0=0
     fixed = set(fixed or [])
     if not fit_t0: fixed.add('t0')
     if not fit_fwhm: fixed.add('fwhm')
-    if pre_t0 is not None:
+    if requested_offset == 'pre_t0':
+        fixed.discard('offset')
+    if offset == 'pre_t0':
         guess['offset'] = pre_t0['value']; fixed.add('offset')
     all_names = names + ['t0', 'fwhm'] + (['offset'] if offset != 'none' else [])
     free = [k for k in all_names if k not in fixed]
@@ -354,7 +373,7 @@ def fit_trace(t, y, sigma=None, model='exp', n=2, fwhm=0.1, fit_fwhm=False, t0=0
                      residuals=ys - pred, chi2_red=chi2, curve_t=curve_t,
                      curve_y=evaluate(model, values, curve_t, n, kernel),
                      settings=dict(model=model, n=n, fwhm=fwhm, fit_fwhm=fit_fwhm, t0=t0, fit_t0=fit_t0, offset=offset,
-                                   pre_t0=pre_t0,
+                                   requested_offset=requested_offset, pre_t0=pre_t0, baseline_range=baseline_range,
                                    irf='measured' if kernel else ('gaussian' if fwhm > 0 else 'none'),
                                    t_range=t_range, fixed=sorted(fixed), weights=weights, weighted=weighted),
                      warnings=warnings)
@@ -382,8 +401,11 @@ def fit_rounds(ds, center, half_width=2.0, **options) -> FitResult:
         per = []
         for r in used:
             try:
+                initial_round = dict(result.values)
+                if options.get('offset', 'pre_t0') == 'pre_t0':
+                    initial_round.update(t0=result.settings['t0'], fwhm=result.settings['fwhm'])
                 single = fit_trace(k['t'], k['rounds'][r], None,
-                                   **{**options, 'initial': result.values, 'weights': 'none',
+                                   **{**options, 'initial': initial_round, 'weights': 'none',
                                       'fixed': [f for f in result.fixed if f not in ('t0', 'fwhm')]})
                 per.append(single.values)
             except ValueError:

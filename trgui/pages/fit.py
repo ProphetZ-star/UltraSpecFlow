@@ -13,6 +13,7 @@ from trcore.export import fit_table
 from trcore.slices import kinetics
 
 from .. import style
+from ..log_text import log_text
 from ..plotting import CurvePlot
 from ..widgets import (Card, Segmented, button, checkbox, field, fmt, hbox, hr, label, parse_float, sec)
 from .base import Page, Switch
@@ -85,10 +86,15 @@ class FitPage(Page):
         self.offset = QComboBox()
         for key, text in OFFSET_CHOICES:
             self.offset.addItem(text, key)
-        self.offset.setToolTip('零点前平均：取 t < t₀ − 2·FWHM 的点的平均（先去掉已在上升沿上的点），固定不拟合。\n'
+        self.offset.setToolTip('零点前平均：取 t < t₀ − 2·FWHM 的点的平均（自动窗仅剔除单侧、连续的边界异常点），固定不拟合。\n'
                                '拟合：作为自由参数（不加权时会被峰值附近的大数值左右，可能远高于零点前的水平）。')
-        self.offset.currentIndexChanged.connect(lambda *_: self._fill_table(self.result))
+        self.offset.currentIndexChanged.connect(self._offset_changed)
         p.add(field('常数偏置', self.offset))
+        self.base_lo, self.base_hi = QLineEdit(), QLineEdit()
+        for box in (self.base_lo, self.base_hi):
+            box.setPlaceholderText('自动')
+        self.base_row = p.add(hbox(field('基线起 (ps)', self.base_lo), field('基线止 (ps)', self.base_hi)))
+        self.base_row.setToolTip('留空按初始 t₀ 和 IRF 宽度自动选点。填写两端后，对窗口内全部有效点直接取平均；结束须早于初始 t₀。')
         p.add(hr())
         p.add(sec('仪器响应'))
         self.irf = Segmented([('gaussian', '高斯'), ('measured', '实测'), ('none', '无')], 'gaussian')
@@ -125,6 +131,12 @@ class FitPage(Page):
         self.result = None
         self._fill_table(None)
 
+    def _offset_changed(self, *_):
+        self.base_row.setVisible(self.offset.currentData() == 'pre_t0')
+        self.result = self.result_key = None
+        self._fill_table(None)
+        self.draw()
+
     def _irf_changed(self, *_):
         mode = self.irf.value()
         self.fwhm_row.setVisible(mode == 'gaussian'); self.irf_row.setVisible(mode == 'measured')
@@ -142,6 +154,12 @@ class FitPage(Page):
                  n=self.n.value() if model == 'exp' else 1, offset=self.offset.currentData(),
                  t0=parse_float(self.t0.text()), fit_t0=self.fit_t0.isChecked(),
                  weights=self.weights.currentData(), skip_svd=self.skip_svd.isChecked())
+        if s['offset'] == 'pre_t0' and (self.base_lo.text().strip() or self.base_hi.text().strip()):
+            lo = parse_float(self.base_lo.text(), True)
+            hi = parse_float(self.base_hi.text(), True)
+            if lo is None or hi is None or not lo < hi < s['t0']:
+                raise ValueError('请填写完整的基线窗，起点须小于终点，终点须早于初始 t₀')
+            s['baseline_range'] = [lo, hi]
         mode = self.irf.value()
         if mode == 'gaussian':
             s.update(fwhm=parse_float(self.fwhm.text()), fit_fwhm=self.fit_fwhm.isChecked())
@@ -190,6 +208,8 @@ class FitPage(Page):
         else:
             self.irf.setValue('gaussian'); self.fwhm.setText(fmt(s.get('fwhm', 0.1)))
             self.fit_fwhm.setChecked(bool(s.get('fit_fwhm')))
+        lo, hi = s.get('baseline_range') or (None, None)
+        self.base_lo.setText(fmt(lo)); self.base_hi.setText(fmt(hi))
         tr = s.get('t_range') or [None, None]
         self.t_lo.setText(fmt(tr[0])); self.t_hi.setText(fmt(tr[1]))
         self.weights.setCurrentIndex(max(0, self.weights.findData(s.get('weights', 'sigma'))))
@@ -199,6 +219,8 @@ class FitPage(Page):
         initial, fixed = s.get('initial') or {}, set(s.get('fixed') or [])
         for i in range(self.table.rowCount()):
             name = self.table.item(i, 0).data(Qt.UserRole)
+            if name == 'offset' and offset == 'pre_t0':
+                continue
             if name in initial and name not in ('t0', 'fwhm'):
                 self.table.item(i, 1).setText(fmt(initial[name], 6))
             if name not in ('t0', 'fwhm'):
@@ -301,11 +323,17 @@ class FitPage(Page):
             if name in ('t0', 'fwhm'):
                 b = QTableWidgetItem('—'); b.setFlags(Qt.ItemIsEnabled); b.setToolTip('在右侧设置')
             elif name == 'offset' and self.offset.currentData() == 'pre_t0':
-                b = QTableWidgetItem('零点前平均'); b.setFlags(Qt.ItemIsEnabled)
+                fallback = r is not None and r.settings.get('offset') == 'free'
+                b = QTableWidgetItem('基线不足，已自由拟合' if fallback else '零点前平均')
+                b.setFlags(Qt.ItemIsEnabled)
                 pre = (r.settings.get('pre_t0') if r is not None else None) or {}
-                b.setToolTip(f"t < {fmt(pre['edge'], 3)} 的 {pre['points']} 个点"
-                             + (f"（另去掉 {pre['dropped']} 个已在上升沿上的点）" if pre.get('dropped') else '')
-                             if pre else '拟合时取 t < t₀ − 2·FWHM 的点的平均')
+                if pre:
+                    boundary = ('手动窗口 ' + '…'.join(f'{v:g}' for v in pre['range'])
+                                if pre.get('range') else f"自动窗口 t < {pre['edge']:.6g}")
+                    dropped = ', '.join(f'{v:g}' for v in pre.get('dropped_delays', [])) or '无'
+                    b.setToolTip(f"{boundary} ps，采用 {pre['points']} 点，剔除延时 (ps)：{dropped}")
+                else:
+                    b.setToolTip('按手动窗口或初始 t₀ − 2·FWHM 确定基线')
             fitted = r.values.get(name) if r is not None else None
             v = QTableWidgetItem(fmt(fitted, 5) if fitted is not None else '—'); v.setFlags(Qt.ItemIsEnabled)
             se = r.stderr.get(name) if r is not None else None
@@ -324,14 +352,14 @@ class FitPage(Page):
             elif name == 'fwhm':
                 cb.setChecked(not self.fit_fwhm.isChecked() or self.irf.value() != 'gaussian'); cb.setEnabled(False)
             elif name == 'offset' and self.offset.currentData() == 'pre_t0':
-                cb.setChecked(True); cb.setEnabled(False)      # computed from the trace, never fitted
+                cb.setChecked(not fallback); cb.setEnabled(False)
             else:
                 cb.setChecked((name in r.fixed) if r is not None else was_fixed)
         if r is not None:
             used = f'，{r.rounds_fitted} 轮单独拟合得轮间误差' if r.rounds_fitted else '（只有一轮：没有轮间误差）'
             what = ('χ²ᵣ（按 σ 加权）' if r.weighted else '残差方差（未加权，单位为信号²，不是拟合优度）')
             self.stats.setText(f'{what} = {fmt(r.chi2_red, 4)} · {len(r.t)} 点{used}')
-            self.warn.setText('\n'.join('⚠ ' + w for w in r.warnings)); self.warn.setVisible(bool(r.warnings))
+            self.warn.setText('\n'.join('⚠ ' + log_text(w) for w in r.warnings)); self.warn.setVisible(bool(r.warnings))
         else:
             self.stats.setText('还没有拟合。初值留空则自动估计。'); self.warn.hide()
 
@@ -349,7 +377,7 @@ class FitPage(Page):
         def done(result):
             self.go.setEnabled(True)
             self.s.record_fit(entry, settings, result, key)
-            if entry is self.s.entry:
+            if entry is self.s.entry and key == self._key():
                 self.result, self.result_key = result, key
                 self._fill_table(result); self.draw()
             taus = ', '.join(f'{fmt(t, 3)}' for t in result.taus())

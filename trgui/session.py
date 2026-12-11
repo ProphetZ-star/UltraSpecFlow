@@ -540,7 +540,8 @@ class Session(QObject):
         entry.analysis = dict(entry.analysis or {})
         entry.analysis['fit'] = _plain(dict(settings=settings, data_key=key[0] if key else '',
                                            values=result.values, stderr=result.stderr, round_se=result.round_se,
-                                           fixed=result.fixed, chi2=result.chi2_red, weighted=result.weighted,
+                                           fixed=result.fixed, offset_mode=result.settings['offset'],
+                                           pre_t0=result.settings.get('pre_t0'), chi2=result.chi2_red, weighted=result.weighted,
                                            warnings=result.warnings, when=time.strftime('%Y-%m-%d %H:%M')))
         self.dirty = True
 
@@ -670,7 +671,7 @@ class Session(QObject):
         self.dirty = False
 
     # ---- background work ------------------------------------------------------------------------------------
-    def run_async(self, label: str, fn, done=None, failed=None):
+    def run_async(self, label: str, fn, done=None, failed=None, *, report_failure=True):
         task = _Task(fn)
         self._tasks.add(task)
         self._busy += 1
@@ -688,7 +689,8 @@ class Session(QObject):
 
         def bad(detail):
             finish()
-            self.message.emit(f'{label}失败：{detail}')
+            if report_failure:
+                self.message.emit(f'{label}失败：{detail}')
             if failed:
                 failed(detail)
 

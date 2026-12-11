@@ -181,6 +181,8 @@ class ImportPage(Page):
 
     # ---- queue ----------------------------------------------------------------------------------------------
     def pick_files(self):
+        if self._cancel is not None:
+            return
         paths, _ = QFileDialog.getOpenFileNames(self.center, '选择数据文件', '', FILTER)
         self.add_files(paths)
 
@@ -239,12 +241,12 @@ class ImportPage(Page):
         for i in rows:
             self.rows.pop(i)
         self.fill_table()
+        self.preview_selected()
 
     def clear_queue(self):
         self.rows = []
         self.fill_table()
-        self.pv_name.setText(''); self.pv_summary.setText(''); self.pv_log.setText(''); self.pv_error.hide()
-        self.pv_map.set_data(None)
+        self.preview_selected()
 
     def _update_go(self):
         n = sum(1 for r in self.rows if r['status'] != '已导入')
@@ -290,6 +292,9 @@ class ImportPage(Page):
     def settings_changed(self):
         row = self._selected()
         if self._syncing or row is None:
+            return
+        if self._cancel is not None or row['status'] == '已导入':
+            self._show_settings(row)
             return
         row['fmt'] = self.fmt.currentData()
         row['opts'] = self._widget_options(row['path'])
@@ -348,7 +353,17 @@ class ImportPage(Page):
         version = self._preview_version
         row = self._selected()
         self.update_format_fields(row['path'] if row else None)
+        editable = row is not None and row['status'] != '已导入'
+        for widget in (self.fmt, *self.kerr_fields, *self.matrix_fields):
+            widget.setEnabled(editable)
+        self.pv_log.setToolTip('')
+        self.pv_error.clear()
+        self.pv_error.hide()
         if row is None:
+            self.pv_name.clear()
+            self.pv_summary.clear()
+            self.pv_log.clear()
+            self.pv_map.set_data(None)
             return
         self._show_settings(row)
         path = row['path']
@@ -373,7 +388,8 @@ class ImportPage(Page):
                 self.pv_summary.clear()
                 self.pv_error.setText(message)
                 self.pv_error.show()
-        self.s.run_async('预览', lambda: self.s.read_source(path, imp, opts), done, failed)
+                self.s.message.emit(f'预览失败：{message}')
+        self.s.run_async('预览', lambda: self.s.read_source(path, imp, opts), done, failed, report_failure=False)
 
     @staticmethod
     def _preview_log(ds) -> str:
@@ -402,6 +418,8 @@ class ImportPage(Page):
         cancel = self._cancel = Event()
         project = self.s.project
         self.cancel_btn.show()
+        self.center.setEnabled(False)
+        self.panel.body.parentWidget().setEnabled(False)
 
         def work():
             out = []
@@ -427,12 +445,18 @@ class ImportPage(Page):
                     out.append((r, imp, opts, None, None, str(e)))
             return out
 
+        def unlock():
+            self._cancel = None
+            self.cancel_btn.hide()
+            self.center.setEnabled(True)
+            self.panel.body.parentWidget().setEnabled(True)
+            self._update_go()
+
         def done(results):
             first = None
             registered = 0
-            self._cancel = None
-            self.cancel_btn.hide()
             if self.s.project is not project:
+                unlock()
                 self.refresh()
                 return
             for r, imp, opts, ds, before, err in results:
@@ -476,7 +500,9 @@ class ImportPage(Page):
                 r['status'] = '已导入'
                 if first is None:
                     first = next(i for i, e in enumerate(self.s.entries) if e is entry)
+            unlock()
             self.fill_table()
+            self.preview_selected()
             self.s.entriesChanged.emit()
             if first is not None:
                 self.s.set_current(first)
@@ -485,9 +511,6 @@ class ImportPage(Page):
             self.refresh()
 
         def failed(message):
-            self._cancel = None
-            self.cancel_btn.hide()
-            self._update_go()
-            self.s.message.emit(message)
+            unlock()
 
         self.s.run_async('导入', work, done, failed)

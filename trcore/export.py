@@ -183,11 +183,9 @@ def supplied_fit(result, ds, path, center, half_width, irf=None, time_unit=None)
         writer.writerow(header)
         writer.writerows(zip(*cols))
     options = dict(fit_from='columns', ytitle=axis_titles(ds)['signal'])
-    if ds.kind != 'TRPL':
-        # TA: log time axis (kinetics_fit) from the signal's extremum, so ps and ns dynamics both show
-        y = np.where(np.isfinite(trace['y']) & (t > 0), np.abs(trace['y']), -np.inf)
-        if np.isfinite(y).any():
-            options['t_min'] = float(t[int(np.argmax(y))] / factor)
+    if ds.kind == 'TA':
+        # The source table retains all observations. Display the interval used by this fit.
+        options['fit_window'] = [float(result.t.min() / factor), float(result.t.max() / factor)]
     return FigureJob(recommended_preset('fit', ds.kind), [path], options, path.stem, '拟合与残差', ds.name)
 
 
