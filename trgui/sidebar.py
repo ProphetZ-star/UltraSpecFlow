@@ -162,8 +162,15 @@ class Sidebar(QFrame):
             return
         i = int(item.data(0, Qt.UserRole))
         m = QMenu(self)
+        info = m.addAction('导入质量…')
         rm = m.addAction('从项目移除（原始文件不动）')
-        if m.exec(self.data.viewport().mapToGlobal(pos)) == rm:
+        action = m.exec(self.data.viewport().mapToGlobal(pos))
+        if action == info:
+            from .session import quality_table
+            entry = self.s.entries[i]
+            self.s.run_async('读取质量信息', lambda: quality_table(self.s.processed(entry=entry)),
+                             lambda table: QMessageBox.information(self, '导入质量', table))
+        if action == rm:
             if QMessageBox.question(self, '移除数据', f'从项目移除 {self.s.name_of(self.s.entries[i])}？\n'
                                     '原始文件不会被删除；它的出图任务一起移除。') == QMessageBox.Yes:
                 self.s.remove_entry(i)

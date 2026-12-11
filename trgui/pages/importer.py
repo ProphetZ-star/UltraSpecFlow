@@ -15,7 +15,7 @@ from trcore.project import guess_series
 
 from .. import style
 from ..plotting import MapView
-from ..session import default_template_for
+from ..session import default_template_for, quality_table
 from ..widgets import Card, button, checkbox, field, hbox, hr, label, parse_float, sec
 from .base import Page
 
@@ -300,7 +300,7 @@ class ImportPage(Page):
         units = ds.meta.get('units_detected')
         self.pv_summary.setText(ds.summary() + f'\n信号：{ds.signal.label}'
                                 + (f'\n单位：{units}（不对就在右侧改）' if units else ''))
-        self.pv_log.setText(ds.log[-1] if ds.log else '')
+        self.pv_log.setText(quality_table(ds))
         self.pv_map.set_data(ds.aligned())
 
     # ---- import -----------------------------------------------------------------------------------------------
