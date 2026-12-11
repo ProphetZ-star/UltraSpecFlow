@@ -96,12 +96,24 @@ class ExplorePage(Page):
         self.switch.show_content(has); self.panel.setEnabled(has)
         if not has:
             return
+        previous = self.ds
         self.ds = self.s.processed()
         self.view = self.ds.aligned()
         if self._entry_seen is not self.s.entry:
             self._entry_seen = self.s.entry
             self._default_pins()
         wl, t = self.s.cursor
+        if previous is None and self.ds.wl_unit != 'nm':
+            self.dwl.setText('0')
+        elif previous is not None and previous.wl_unit != self.ds.wl_unit:
+            # One displayed width for all live cuts. Convert it at the cursor. Queued
+            # multi-trace figures instead convert each window independently.
+            try:
+                wl, h = self.s.spectral_window(self.ds, wl, self._widths()[0], previous.wl_unit)
+                self.dwl.setText(str(h))
+            except ValueError:
+                wl = None
+                self.dwl.setText('2' if self.ds.wl_unit == 'nm' else '0')
         if wl is None or not (self.view.wl.min() <= wl <= self.view.wl.max()):
             wl = self.s.pins_wl[0][0] if self.s.pins_wl else float(np.median(self.view.wl))
         if t is None or not (self.view.t.min() <= t <= self.view.t.max()):
@@ -165,7 +177,7 @@ class ExplorePage(Page):
         try:
             dwl = max(parse_float(self.dwl.text()), 0.0)
         except ValueError:
-            dwl = 2.0
+            dwl = 2.0 if self.ds.wl_unit == 'nm' else 0.0
         try:
             dt = max(parse_float(self.dt.text()), 0.0) / 100
         except ValueError:
@@ -224,12 +236,13 @@ class ExplorePage(Page):
     def pin(self, axis):
         wl, t = self.s.cursor
         if axis == 'wl':
-            self.s.pin('wl', float(round(self.view.wl[nearest(self.view.wl, wl)], 2)))
+            self.s.pin('wl', float(self.view.wl[nearest(self.view.wl, wl)]))
         else:
             self.s.pin('t', float(self.view.t[nearest(self.view.t, t)]))
 
     def to_fit(self):
         self.s.fit_center = (self.s.cursor[0], self._widths()[0])
+        self.win.pages['fit'].stale = True
         self.win.show_page('fit')
 
     def add_map(self):
@@ -237,7 +250,7 @@ class ExplorePage(Page):
 
     def add_kinetics(self):
         dwl, _ = self._widths()
-        wls = [w for w, h in self.s.pins_wl if not h] or [round(self.s.cursor[0], 2)]
+        wls = [w for w, h in self.s.pins_wl if not h] or [self.s.cursor[0]]
         mode = self.norm.value()
         self.s.add_figure('kinetics', dict(wavelengths=wls, half_width=dwl, normalize=mode,
                                            norm_at=self.s.cursor[1] if mode == 'point' else None),

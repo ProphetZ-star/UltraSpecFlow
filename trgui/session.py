@@ -12,6 +12,7 @@ import copy
 from functools import wraps
 import hashlib
 import json
+import math
 from pathlib import Path
 import time
 import traceback
@@ -24,6 +25,7 @@ from trcore.globalfit import global_fit
 from trcore.io import load
 from trcore.io.matrix import read_irf
 from trcore.project import Project, Entry
+from trcore.slices import window_mask
 from trcore.steps import Recipe, STEPS
 
 DEFAULT_TEMPLATES = {
@@ -477,6 +479,36 @@ class Session(QObject):
         nm = value if unit == 'nm' else (HC_EV_NM if unit == 'eV' else 1e7) / value
         return nm if target == 'nm' else (HC_EV_NM if target == 'eV' else 1e7) / nm
 
+    @classmethod
+    def spectral_window(cls, ds, center, half, unit):
+        """Map both boundaries, not just the centre. Never clamp a missing band to an axis end."""
+        if not unit:
+            raise ValueError('旧任务缺少光谱单位，请按当前单位重新选择窗口并重新加入出图')
+        if not math.isfinite(center) or not math.isfinite(half) or half < 0:
+            raise ValueError('中心和半宽必须是有限数，半宽不能为负')
+        target = ds.wl_unit
+        mid = cls.convert_pin(center, unit, target)
+        if mid is None or not ds.wl.min()-1e-10 <= mid <= ds.wl.max()+1e-10:
+            raise ValueError(f'中心 {center:g} {unit} 超出当前光谱范围，请重新选择')
+        if unit != target:
+            edges = [cls.convert_pin(v, unit, target) for v in (center-half, center+half)]
+            if any(v is None or not math.isfinite(v) for v in edges):
+                raise ValueError('光谱窗口边界无法换算，请重新选择')
+            if half == 0:
+                # The nearest channel can differ in reciprocal coordinates. Resolve it in the source unit.
+                pixel = min(ds.wl, key=lambda x: abs(cls.convert_pin(x, target, unit) - center))
+                return float(pixel), 0.
+            lo, hi = sorted(edges)
+            center, half = (lo + hi) / 2, (hi - lo) / 2
+        if half > 0 and not window_mask(ds, center, half).any():
+            raise ValueError('光谱窗口内没有测量通道，请调整窗口，或将半宽设为 0 选最近通道')
+        return center, half
+
+    @classmethod
+    def fit_settings_for(cls, ds, settings):
+        c, h = cls.spectral_window(ds, settings['center'], settings['half_width'], settings.get('wl_unit'))
+        return dict(settings, center=c, half_width=h, wl_unit=ds.wl_unit)
+
     def pin_rows(self, axis):
         if not self.entry:
             return []
@@ -526,7 +558,9 @@ class Session(QObject):
 
     @staticmethod
     def run_fit(ds, settings: dict):
-        s = dict(settings)
+        # Direct, unsaved calls use the supplied dataset's units. Persisted inputs must declare them.
+        s = Session.fit_settings_for(ds, {'wl_unit': ds.wl_unit, **settings})
+        s.pop('wl_unit')
         center, half = s.pop('center'), s.pop('half_width')
         irf_file, irf_unit = s.pop('irf_file', None), s.pop('irf_unit', 'auto')
         s.pop('skip_svd', None)
@@ -536,6 +570,8 @@ class Session(QObject):
 
     def record_fit(self, entry: Entry, settings: dict, result, key):
         """Keep a fit in memory and its settings and numbers in the project (saved with it)."""
+        if 'wl_unit' not in settings:
+            settings = dict(settings, wl_unit=self.processed(entry=entry).wl_unit)
         self.fits[id(entry)] = (settings, result, key)
         entry.analysis = dict(entry.analysis or {})
         entry.analysis['fit'] = _plain(dict(settings=settings, data_key=key[0] if key else '',
@@ -563,6 +599,8 @@ class Session(QObject):
     # ---- figures ----------------------------------------------------------------------------------------------
     def add_figure(self, what: str, params: dict, title: str = '', options: dict | None = None):
         entry = self.entry
+        if what in ('fit', 'kinetics', 'spectra') and 'wl_unit' not in params:
+            params = dict(params, wl_unit=self.processed().wl_unit)
         spec = dict(id=f'{int(time.time() * 1000) % 10 ** 9:09d}', what=what, entry=self.index,
                     title=title or WHAT_TITLES.get(what, what), params=_plain(params),
                     options=dict(width_mm=60, height_mm=50, time_unit=None, **(options or {})),
@@ -610,15 +648,26 @@ class Session(QObject):
             job, stats = export.ta_map(ds, csv_dir, name, zlim=o.get('zlim'), time_unit=tu)
             export.full_map(ds, Path(csv_dir) / f'{name}_全部数据.csv', time_unit=tu)
         elif spec['what'] == 'kinetics':
-            job, stats = export.kinetics_table(self.processed(entry=entry), p['wavelengths'], csv_dir, name,
-                                               half_width=p.get('half_width', 2.0), preset=p.get('preset'), time_unit=tu,
+            ds = self.processed(entry=entry)
+            windows = [self.spectral_window(ds, w, p.get('half_width', 2.), p.get('wl_unit'))
+                       for w in p['wavelengths']]
+            centers, widths = zip(*windows)
+            job, stats = export.kinetics_table(ds, centers, csv_dir, name,
+                                               half_widths=widths, preset=p.get('preset'), time_unit=tu,
                                                normalize=p.get('normalize', 'none'), norm_at=p.get('norm_at'))
         elif spec['what'] == 'spectra':
-            job, stats = export.spectra(self.processed(entry=entry), p['delays'], csv_dir, name,
+            ds = self.processed(entry=entry)
+            if p.get('normalize') == 'point':
+                at, _ = self.spectral_window(ds, p['norm_at'], 0., p.get('wl_unit'))
+                p = dict(p, norm_at=at)
+            job, stats = export.spectra(ds, p['delays'], csv_dir, name,
                                         rel_width=p.get('rel_width', 0.05), normalize=p.get('normalize', 'none'),
                                         norm_at=p.get('norm_at'))
         elif spec['what'] == 'fit':
             ds = self.processed(skip=('svd_denoise',) if p.get('skip_svd', True) else (), entry=entry)
+            p = self.fit_settings_for(ds, p)
+            count = int(window_mask(ds, p['center'], p['half_width']).sum()) or 1
+            notes.append(f"窗口 {p['center']:.8g} ± {p['half_width']:.6g} {ds.wl_unit}（{count} 列）")
             result = self.run_fit(ds, p)
             f, tu_ = export.time_unit_for(ds, tu)
             export.fit_data(result, Path(csv_dir) / f'{name}_拟合数据.csv', f, tu_)

@@ -11,8 +11,15 @@ import numpy as np
 from .model import Dataset, _quiet, nearest, mean_rounds, se_rounds
 
 
+def window_mask(ds: Dataset, center: float, half_width: float) -> np.ndarray:
+    """Columns inside the closed interval, without the nearest-channel fallback."""
+    # Midpoint ± radius reconstructed from reciprocal coordinates can miss an endpoint by a few ulps.
+    tol = 8 * np.finfo(float).eps * max(abs(center), abs(half_width), 1.)
+    return np.abs(ds.wl - center) <= half_width + tol
+
+
 def _window_cols(ds: Dataset, center: float, half_width: float) -> np.ndarray:
-    cols = np.abs(ds.wl - center) <= half_width
+    cols = window_mask(ds, center, half_width)
     if not cols.any():
         cols = np.zeros(len(ds.wl), bool); cols[nearest(ds.wl, center)] = True
     return cols

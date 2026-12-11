@@ -241,7 +241,7 @@ def spectra(ds: Dataset, delays, out_dir, name: str | None = None, rel_width: fl
 
 def kinetics_table(ds: Dataset, wavelengths, out_dir, name: str | None = None, half_width: float = 2.0,
                    preset: str | None = None, time_unit: str | None = None, normalize='none',
-                   norm_at: float | None = None, **preset_options) -> tuple[FigureJob, dict]:
+                   norm_at: float | None = None, half_widths=None, **preset_options) -> tuple[FigureJob, dict]:
     """Kinetics at wavelengths in one file (presets kinetics_fit / linlog_kinetics): 'Delay (ps)', '615 nm', …
     preset None: linlog_kinetics. In ns, linlog_kinetics keeps its −1…2 ps linear segment (converted)."""
     name = name or f'{ds.name}_kinetics'
@@ -250,7 +250,12 @@ def kinetics_table(ds: Dataset, wavelengths, out_dir, name: str | None = None, h
     f, tu = time_unit_for(ds, time_unit)
     titles = axis_titles(ds, tu)
     mode = _norm_mode(normalize)
-    traces = [_normalize(ds.t, kinetics(ds, w, half_width)['y'], mode, norm_at)[0] for w in wavelengths]
+    # A common width in nm becomes a different width at each energy.
+    widths = [half_width] * len(wavelengths) if half_widths is None else half_widths
+    if len(widths) != len(wavelengths):
+        raise ValueError('Expected one half-width per spectral window')
+    traces = [_normalize(ds.t, kinetics(ds, w, h)['y'], mode, norm_at)[0]
+              for w, h in zip(wavelengths, widths)]
     table, dropped = _finite_rows(np.column_stack([ds.t / f] + traces))
     header = [f'Delay ({tu})'] + [f'{_num(w)} {ds.wl_unit}' for w in wavelengths]
     path = _write(Path(out_dir) / f'{name}.csv', header, table)

@@ -3,6 +3,8 @@ bimolecular model convolved with a Gaussian or measured IRF. Each round in use i
 between-round standard error. The parameter table takes starting values and which parameters to hold fixed."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
@@ -23,14 +25,22 @@ OFFSET_CHOICES = [('pre_t0', '零点前平均（固定）'), ('free', '拟合'),
 PARAM_TITLES = {'t0': 't₀', 'fwhm': 'IRF FWHM', 'offset': '偏置', 'beta': 'β', 'k': 'k（双分子）'}
 
 
+def _number(value):
+    # Round-trip even narrow windows at a channel boundary.
+    return '' if value is None else str(value)
+
+
 class FitPage(Page):
     title = '拟合'
 
     def __init__(self, session, window):
         super().__init__(session, window)
         self._entry_seen = None
+        self._unit = None
+        self._syncing = False
         self.result = None
         self.result_key = None
+        self._expired = False
         outer = QVBoxLayout(self.center); outer.setContentsMargins(12, 12, 12, 12)
         content = QSplitter(Qt.Vertical); content.setChildrenCollapsible(False); content.setHandleWidth(8)
 
@@ -45,7 +55,7 @@ class FitPage(Page):
         content.addWidget(self.curve_card)
 
         self.table_card = Card('参数 · 填“初值”作为起点；勾“固定”则保持该值不拟合')
-        self.table_card.add_head(button('导出参数表…', 'small', self.export_table))
+        self.export_btn = self.table_card.add_head(button('导出参数表…', 'small', self.export_table))
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(['参数', '初值（输入）', '拟合值', '± 局部', '± 轮间', '固定'])
         self.table.verticalHeader().hide()
@@ -60,7 +70,34 @@ class FitPage(Page):
         content.setSizes([470, 290])
         self.switch = Switch(content, self.empty())
         outer.addWidget(self.switch)
-        self._build_panel()
+        with self._sync():
+            self._build_panel()
+        self.table.itemChanged.connect(self._edited)
+        for field in (self.center_wl, self.half, self.t_lo, self.t_hi, self.base_lo, self.base_hi,
+                      self.t0, self.fwhm, self.irf_file):
+            field.textChanged.connect(self._edited)
+        for box in (self.fit_t0, self.fit_fwhm, self.skip_svd):
+            box.toggled.connect(self._edited)
+        self.weights.currentIndexChanged.connect(self._edited)
+        self.irf_unit.currentIndexChanged.connect(self._edited)
+        self.irf.changed.connect(self._edited)
+        self._enable_outputs(False)
+
+    @contextmanager
+    def _sync(self):
+        previous, self._syncing = self._syncing, True
+        try:
+            yield
+        finally:
+            self._syncing = previous
+
+    def _enable_outputs(self, enabled):
+        self.fig_btn.setEnabled(enabled)
+        self.export_btn.setEnabled(enabled)
+
+    def _edited(self, *_):
+        if not self._syncing and self.s.entry is not None and self._entry_seen is self.s.entry:
+            self.draw()
 
     # ---- panel ------------------------------------------------------------------------------------------------
     def _build_panel(self):
@@ -128,14 +165,15 @@ class FitPage(Page):
     def _model_changed(self, *_):
         self.n_field.setVisible(self.model.value() == 'exp')
         self.table.setRowCount(0)
-        self.result = None
+        self.result = self.result_key = None
         self._fill_table(None)
+        self._edited()
 
     def _offset_changed(self, *_):
         self.base_row.setVisible(self.offset.currentData() == 'pre_t0')
         self.result = self.result_key = None
         self._fill_table(None)
-        self.draw()
+        self._edited()
 
     def _irf_changed(self, *_):
         mode = self.irf.value()
@@ -154,6 +192,8 @@ class FitPage(Page):
                  n=self.n.value() if model == 'exp' else 1, offset=self.offset.currentData(),
                  t0=parse_float(self.t0.text()), fit_t0=self.fit_t0.isChecked(),
                  weights=self.weights.currentData(), skip_svd=self.skip_svd.isChecked())
+        if self._unit is not None:
+            s['wl_unit'] = self._unit
         if s['offset'] == 'pre_t0' and (self.base_lo.text().strip() or self.base_hi.text().strip()):
             lo = parse_float(self.base_lo.text(), True)
             hi = parse_float(self.base_hi.text(), True)
@@ -195,23 +235,28 @@ class FitPage(Page):
         return s
 
     def apply_settings(self, s: dict):
-        self.center_wl.setText(fmt(s.get('center'), 6)); self.half.setText(fmt(s.get('half_width', 2)))
+        with self._sync():
+            self._apply_settings(s)
+        self._edited()
+
+    def _apply_settings(self, s):
+        self.center_wl.setText(_number(s.get('center'))); self.half.setText(_number(s.get('half_width', 2)))
         self.model.setValue(s.get('model', 'exp')); self.n.setValue(int(s.get('n', 2)))
         offset = {True: 'free', False: 'none'}.get(s.get('offset', 'pre_t0'), s.get('offset', 'pre_t0'))
         self.offset.setCurrentIndex(max(0, self.offset.findData(offset)))     # True / False: projects before 12-11
-        self.t0.setText(fmt(s.get('t0', 0))); self.fit_t0.setChecked(bool(s.get('fit_t0', True)))
+        self.t0.setText(_number(s.get('t0', 0))); self.fit_t0.setChecked(bool(s.get('fit_t0', True)))
         if s.get('irf_file'):
             self.irf.setValue('measured'); self.irf_file.setText(s['irf_file'])
             self.irf_unit.setCurrentIndex(max(0, self.irf_unit.findData(s.get('irf_unit', 'auto'))))
         elif s.get('fwhm', 0.1) == 0:
             self.irf.setValue('none')
         else:
-            self.irf.setValue('gaussian'); self.fwhm.setText(fmt(s.get('fwhm', 0.1)))
+            self.irf.setValue('gaussian'); self.fwhm.setText(_number(s.get('fwhm', 0.1)))
             self.fit_fwhm.setChecked(bool(s.get('fit_fwhm')))
         lo, hi = s.get('baseline_range') or (None, None)
-        self.base_lo.setText(fmt(lo)); self.base_hi.setText(fmt(hi))
+        self.base_lo.setText(_number(lo)); self.base_hi.setText(_number(hi))
         tr = s.get('t_range') or [None, None]
-        self.t_lo.setText(fmt(tr[0])); self.t_hi.setText(fmt(tr[1]))
+        self.t_lo.setText(_number(tr[0])); self.t_hi.setText(_number(tr[1]))
         self.weights.setCurrentIndex(max(0, self.weights.findData(s.get('weights', 'sigma'))))
         self.skip_svd.setChecked(bool(s.get('skip_svd', True)))
         self.n_field.setVisible(self.model.value() == 'exp'); self._irf_changed()
@@ -221,9 +266,8 @@ class FitPage(Page):
             name = self.table.item(i, 0).data(Qt.UserRole)
             if name == 'offset' and offset == 'pre_t0':
                 continue
-            if name in initial and name not in ('t0', 'fwhm'):
-                self.table.item(i, 1).setText(fmt(initial[name], 6))
             if name not in ('t0', 'fwhm'):
+                self.table.item(i, 1).setText(_number(initial.get(name)))
                 self.table.cellWidget(i, FIX_COL).findChild(QCheckBox).setChecked(name in fixed)
 
     # ---- refresh / draw ---------------------------------------------------------------------------------------
@@ -232,64 +276,101 @@ class FitPage(Page):
         self.switch.show_content(has); self.panel.setEnabled(has)
         if not has:
             return
+        with self._sync():
+            refit = self._load_entry()
+        self.draw()
+        if refit:
+            self.run()
+
+    def _load_entry(self):
         e = self.s.entry
         ds = self.s.fit_dataset(self.skip_svd.isChecked())
         self.wl_field.findChild(type(label(''))).setText(f'中心 λ ({ds.wl_unit})')
+        previous, self._unit = self._unit, ds.wl_unit
+        handed, self.s.fit_center = self.s.fit_center, None
+        refit = False
+        problem = None
         if self._entry_seen is not e:
             self._entry_seen = e
+            self._expired = False
+            self.result = self.result_key = None
+            self.error.hide()
+            self.table.setRowCount(0)
             saved = self.s.fits.get(id(e))
-            stored = (e.analysis or {}).get('fit')
-            if saved:
-                self.apply_settings(saved[0]); self.result, self.result_key = saved[1], saved[2]
-            elif stored and stored.get('settings'):     # a reopened project: same settings, fitted again
-                self.apply_settings(stored['settings']); self.result = None
-                self._refit = True
+            stored = (e.analysis or {}).get('fit') or {}
+            settings = saved[0] if saved else stored.get('settings')
+            if settings:
+                try:
+                    settings = self.s.fit_settings_for(ds, settings)
+                except ValueError as exc:
+                    problem = str(exc)
+                    settings = dict(settings, center=None, half_width=None)
+                self._apply_settings(settings)
+                if not problem:
+                    if saved:
+                        self.result, self.result_key = saved[1], saved[2]
+                    else:
+                        refit = True
             else:
-                self.result = None
-                self.table.setRowCount(0)         # start values of another dataset do not carry over
+                wl = self.s.pins_wl[0][0] if self.s.pins_wl else float(np.median(ds.wl))
+                self.center_wl.setText(_number(wl))
+                self.half.setText('2' if ds.wl_unit == 'nm' else '0')
                 if ds.kind == 'TRPL':
                     self.weights.setCurrentIndex(self.weights.findData('sigma'))
-        handed = getattr(self.s, 'fit_center', None)        # (λ, half width) from Explore
+        elif previous != self._unit and handed is None:
+            try:
+                c, h = self.s.spectral_window(ds, parse_float(self.center_wl.text()),
+                                               parse_float(self.half.text()), previous)
+                self.center_wl.setText(_number(c)); self.half.setText(_number(h))
+            except ValueError as exc:
+                problem = str(exc)
+                self.center_wl.clear(); self.half.clear()
         if handed is not None:
-            center, half = handed if isinstance(handed, (tuple, list)) else (handed, None)
-            self.center_wl.setText(fmt(center, 5)); self.s.fit_center = None
-            if half:
-                self.half.setText(fmt(half, 4))
-        if not self.center_wl.text().strip():
-            wl = self.s.pins_wl[0][0] if self.s.pins_wl else (self.s.cursor[0] or float(np.median(ds.wl)))
-            self.center_wl.setText(fmt(wl, 5))
+            center, half = handed
+            self.center_wl.setText(_number(center)); self.half.setText(_number(half))
+            problem, refit = None, False
+            self.error.hide()
+        if problem:
+            self.error.setText(problem); self.error.show()
         self.fig_btn.setText('加入出图 · 拟合与残差')
         self._fill_table(self.result)
-        self.draw()
-        if getattr(self, '_refit', False):
-            self._refit = False
-            self.run()
+        return refit
 
     def draw(self, *_):
         if self.s.entry is None:
             return
+        stale = self.result is not None and self.result_key != self._key()
+        if stale:
+            self.result = self.result_key = None
+            self._fill_table(None)
+            self._expired = True
+        if self._expired:
+            self.stats.setText('数据或设置已改，拟合结果已过期，请重新拟合后导出。')
+        self._enable_outputs(self.result is not None)
         mode = self.tscale.value()
         self.curve.set_scale(mode); self.resid.set_scale(mode)
         self.curve.reset(); self.resid.reset()
         ds = self.s.fit_dataset(self.skip_svd.isChecked())
         try:
             center, half = parse_float(self.center_wl.text()), parse_float(self.half.text())
+            center, half = self.s.spectral_window(ds, center, half, self._unit)
             k = kinetics(ds, center, half)
         except ValueError as exc:
             self.curve_card.setTitle(f'动力学：{exc}'); return
         r = self.result
-        stale = r is not None and self.result_key != self._key()
         self.curve.line(k['t'], k['y'], '#9aa3af', width=0, symbol='o')
         if r is not None:
-            self.curve.line(r.t, r.y, style.TEXT_2 if not stale else '#c9ced6', width=0, symbol='o')
-            self.curve.line(r.curve_t, r.curve_y, style.BAD if not stale else '#e0a0aa', 2)
+            self.curve.line(r.t, r.y, style.TEXT_2, width=0, symbol='o')
+            self.curve.line(r.curve_t, r.curve_y, style.BAD, 2)
             self.resid.line(r.t, r.residuals, style.ACCENT, 1)
         self.curve.getPlotItem().getAxis('left').setLabel(ds.signal.label)
         self.resid.getPlotItem().getAxis('left').setLabel('残差')
         self.resid.getPlotItem().getAxis('bottom').setLabel(f'Delay ({ds.t_unit})')
         title = f'动力学 · {fmt(k["center"], 5)} ± {fmt(half)} {ds.wl_unit}（{k["columns"]} 列）'
         if r is not None:
-            title += ' · 拟合结果已过期（数据或设置变了），重新拟合' if stale else ' · 红线为拟合'
+            title += ' · 红线为拟合'
+        elif self._expired:
+            title += ' · 已过期，请重新拟合'
         self.curve_card.setTitle(title)
 
     def _key(self):
@@ -297,10 +378,13 @@ class FitPage(Page):
             s = self.settings()
         except ValueError:
             return None
-        s.pop('initial', None); s.pop('fixed', None)
-        return (self.s.data_key(self.s.entry), repr(sorted(s.items())))
+        return (self.s.data_key(self.s.entry), self.s.data_key(self.s.entry, s))
 
     def _fill_table(self, r):
+        with self._sync():
+            self._write_table(r)
+
+    def _write_table(self, r):
         model = self.model.value()
         n = self.n.value() if model == 'exp' else 1
         from trcore.fit import _names
@@ -345,7 +429,9 @@ class FitPage(Page):
             box = self.table.cellWidget(i, FIX_COL)
             if box is None:
                 box = QWidget(); bl = QVBoxLayout(box); bl.setContentsMargins(0, 0, 0, 0); bl.setAlignment(Qt.AlignCenter)
-                bl.addWidget(QCheckBox()); self.table.setCellWidget(i, FIX_COL, box)
+                check = QCheckBox()
+                check.toggled.connect(self._edited)
+                bl.addWidget(check); self.table.setCellWidget(i, FIX_COL, box)
             cb = box.findChild(QCheckBox); cb.setEnabled(True)
             if name == 't0':
                 cb.setChecked(not self.fit_t0.isChecked()); cb.setEnabled(False)
@@ -354,7 +440,7 @@ class FitPage(Page):
             elif name == 'offset' and self.offset.currentData() == 'pre_t0':
                 cb.setChecked(not fallback); cb.setEnabled(False)
             else:
-                cb.setChecked((name in r.fixed) if r is not None else was_fixed)
+                cb.setChecked(was_fixed)
         if r is not None:
             used = f'，{r.rounds_fitted} 轮单独拟合得轮间误差' if r.rounds_fitted else '（只有一轮：没有轮间误差）'
             what = ('χ²ᵣ（按 σ 加权）' if r.weighted else '残差方差（未加权，单位为信号²，不是拟合优度）')
@@ -371,13 +457,24 @@ class FitPage(Page):
             self.error.setText(str(exc)); self.error.show(); return
         self.error.hide()
         ds = self.s.fit_dataset(settings.get('skip_svd', True))
+        try:
+            self.s.fit_settings_for(ds, settings)
+        except ValueError as exc:
+            self.error.setText(str(exc)); self.error.show(); return
         entry, key = self.s.entry, self._key()
         self.go.setEnabled(False)
 
         def done(result):
             self.go.setEnabled(True)
+            if entry is self.s.entry and key != self._key():
+                self.draw()
+                self.s.message.emit('拟合期间设置已改，已忽略旧结果，请重新拟合')
+                return
+            if not any(item is entry for item in self.s.entries) or self.s.data_key(entry, settings) != key[1]:
+                return
             self.s.record_fit(entry, settings, result, key)
-            if entry is self.s.entry and key == self._key():
+            if entry is self.s.entry:
+                self._expired = False
                 self.result, self.result_key = result, key
                 self._fill_table(result); self.draw()
             taus = ', '.join(f'{fmt(t, 3)}' for t in result.taus())
@@ -390,18 +487,24 @@ class FitPage(Page):
 
         self.s.run_async('拟合', lambda: self.s.run_fit(ds, settings), done, failed)
 
+    def _current_result(self):
+        if (self.s.entry is None or self._entry_seen is not self.s.entry or
+                self.result is None or self.result_key != self._key()):
+            self._enable_outputs(False)
+            self.s.message.emit('请先按当前设置重新拟合，再导出或加入出图')
+            return False
+        return True
+
     def add_figure(self):
-        try:
+        if self._current_result():
             settings = self.settings()
-        except ValueError as exc:
-            self.error.setText(str(exc)); self.error.show(); return
-        self.s.add_figure('fit', settings, f'拟合 · {fmt(settings["center"], 4)}')
+            self.s.add_figure('fit', settings, f'拟合 · {settings["center"]:g} ± {settings["half_width"]:g} {self._unit}')
 
     def export_table(self):
-        if self.result is None:
-            self.s.message.emit('先拟合，再导出参数表'); return
+        if not self._current_result():
+            return
         path, _ = QFileDialog.getSaveFileName(self.center, '导出参数表', f'{self.s.name_of(self.s.entry)}_fit.csv',
                                               'CSV (*.csv)')
-        if path:
+        if path and self._current_result():
             fit_table(self.result, path)
             self.s.message.emit(f'已导出 {path}')
