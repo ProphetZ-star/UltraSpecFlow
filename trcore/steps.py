@@ -103,6 +103,15 @@ def subtract_recorded_background(ds, source='auto'):
     return ds.with_(note, data=ds.data - base, meta={**ds.meta, 'background_subtracted': source})
 
 
+def response_ranges(wl, response, fraction):
+    finite = np.isfinite(response)
+    if not finite.any():
+        return []
+    valid = finite & (response > max(0., float(fraction or 0) * np.max(response[finite])))
+    edges = np.diff(np.r_[False, valid, False].astype(int))
+    return [[float(wl[a]), float(wl[b-1])] for a, b in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1))]
+
+
 @step('apply_response', '强度响应校正 R(λ)', 'calibration', kinds=('TRPL',), file=None, min_fraction=0.05)
 def apply_response(ds, file=None, min_fraction=0.05):
     """Divide by the intensity response R(λ): the one stored in the file, or a two-column file (wavelength in
@@ -131,6 +140,8 @@ def apply_response(ds, file=None, min_fraction=0.05):
     from .model import Signal
     return ds.with_(note + f' ({int((~good).sum())} pixel(s) without a response or below {min_fraction:g} of its '
                            f'peak set to NaN)', data=data,
+                    meta={**ds.meta, 'import_quality': {**ds.meta.get('import_quality', {}),
+                          'response_ranges': response_ranges(ds.wl, r, min_fraction)}},
                     signal=Signal(ds.signal.name, 'a.u.'), aux={**ds.aux, 'response_used': r})
 
 

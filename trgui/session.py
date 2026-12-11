@@ -64,6 +64,23 @@ def _plain(obj):
     return json.loads(json.dumps(obj, ensure_ascii=False, default=lambda v: v.tolist() if hasattr(v, 'tolist') else str(v)))
 
 
+def quality_table(ds):
+    from html import escape
+    quality = ds.meta.get('import_quality')
+    if not quality or not quality.get('rounds'):
+        return '逐帧质量信息：不适用'
+    rows = ['<table cellpadding="3"><tr><th>轮次</th><th>有效/计划</th><th>剔除（温度/位移/全饱和）</th><th>缺失延时 (ps)</th></tr>']
+    for info in quality['rounds']:
+        missing = info['missing_delays_ps']
+        gaps = '未知' if missing is None else ', '.join(f'{v:g}' for v in missing) or '无'
+        planned = info['planned'] if info['planned'] is not None else '未知'
+        rows.append(f"<tr><td>{info['round']+1}</td><td>{info['valid']}/{planned} {info['empty_reason']}</td>"
+                    f"<td>{info['temperature']}/{info['position']}/{info['fully_saturated']}</td><td>{gaps}</td></tr>")
+    intervals = quality.get('response_ranges')
+    coverage = '无记录' if intervals is None else ', '.join(f'{a:g}–{b:g}' for a,b in intervals) or '无有效区间'
+    return ''.join(rows) + '</table>响应覆盖 (nm) · ' + escape(coverage)
+
+
 def recipe_dict(recipe: Recipe) -> dict:
     return json.loads(recipe.to_json())
 

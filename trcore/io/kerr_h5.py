@@ -151,6 +151,24 @@ def read_kerr(path, subtract_background: bool = False, apply_response: bool = Fa
         if exclude_saturated:
             data[saturated] = np.nan
 
+        plan = acquisition['delays_ps'][:] if 'delays_ps' in acquisition else None
+        frames_per_point = _attr(f['request'], 'frames_per_point') if 'request' in f else None
+        nplan = _attr(acquisition, 'rounds', 0) or 0
+        quality = {'rounds': [], 'response_ranges': None}
+        for rid in sorted(set(rounds.tolist()).union(range(int(nplan)))):
+            group = index[:, 0] == rid
+            recorded = set(index[group, 1].tolist())
+            kept = group & keep
+            # Saturation normally masks individual pixels. Only wholly saturated
+            # spectra remove every signal channel from a round/time point.
+            lost = kept & saturated.all(axis=2)[ri, ti] if exclude_saturated else np.zeros(count, bool)
+            missing = None if plan is None else [float(x) for i, x in enumerate(plan) if i not in recorded]
+            quality['rounds'].append(dict(round=int(rid), planned=None if plan is None or frames_per_point is None
+                else int(len(plan) * frames_per_point), recorded=int(group.sum()), valid=int(kept.sum()-lost.sum()),
+                temperature=int((group & unstable).sum()) if exclude_unstable else 0,
+                position=int((group & off & ~(unstable if exclude_unstable else np.zeros(count,bool))).sum()),
+                fully_saturated=int(lost.sum()), missing_delays_ps=missing,
+                empty_reason=('未采集' if not group.any() else '筛选后无有效信号') if not (kept & ~lost).any() else ''))
         root = {k: _attr(f, k) for k in ('run_id', 'source_mode', 'created_utc', 'ended_utc', 'terminal_status',
                                           'software_version', 'completed_rounds')}
         settings = {k: _attr(acquisition, k) for k in ('center_nm', 'grating', 'slit_um', 'readout_mode', 'hbin', 'vbin')}
@@ -163,7 +181,7 @@ def read_kerr(path, subtract_background: bool = False, apply_response: bool = Fa
              f'saturated points: {saturated_points}' + (' (saturated pixels excluded)' if exclude_saturated and saturated_points else ''),
              f'unstable-temperature frames: {int(unstable.sum())}' + (' (excluded)' if exclude_unstable and unstable.any() else ''),
              f'off-position frames: {int(off.sum())}' if position_tolerance_um is not None else 'position tolerance: off']
-    meta = dict(source=str(path), source_sha256=sha256(path, cancel=cancel), importer='kerr_h5', exposure_s=exposure, camera=camera,
+    meta = dict(import_quality=quality, source=str(path), source_sha256=sha256(path, cancel=cancel), importer='kerr_h5', exposure_s=exposure, camera=camera,
                 frames=count, saturated_points=saturated_points, unstable_frames=int(unstable.sum()),
                 off_position_frames=int(off.sum()), position_error_max_um=(float(np.nanmax(error_um)) if np.isfinite(error_um).any() else None),
                 round_ids=[int(r) for r in rounds], **{k: v for k, v in root.items() if v is not None},
@@ -172,6 +190,8 @@ def read_kerr(path, subtract_background: bool = False, apply_response: bool = Fa
     if background is not None:
         aux['background'] = background
     if response is not None:
+        from ..steps import response_ranges
+        quality['response_ranges'] = response_ranges(wl, response, 0.05)
         aux['response'] = response
     ds = Dataset(t=t, wl=wl, data=data, kind='TRPL', signal=Signal('PL intensity', 'counts s⁻¹'), t_unit='ps',
                  wl_unit=wl_unit, name=path.stem, meta=meta, aux=aux, log=('; '.join(notes),))
