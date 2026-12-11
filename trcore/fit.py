@@ -5,7 +5,10 @@ Models (t0 = time zero, σ = IRF FWHM / 2.3548; every term is zero before t0 and
   stretched    A exp(−((t−t0)/τ)^β)
   bimolecular  A / (1 + k |A| (t−t0))     second-order recombination; the sign of A is the sign of the signal
                                          (TA can be negative), |A| sets the decay scale; k in 1/(signal · time)
-plus an optional constant offset. The non-exponential models are convolved numerically (trapezoid rule
+plus a constant offset: by default fixed at the mean of the trace before time zero (t < t0 − 2·FWHM, leaving out
+the run of points next to that edge already on the rise: more than 5 robust σ from the median), or fitted freely, or none. A free offset in an unweighted fit is set by
+the large signal near the peak and can sit far above the pre-t0 level (the Kerr sample: ~130 against ~1 counts/s),
+lifting the tail of the fit. The non-exponential models are convolved numerically (trapezoid rule
 over ±6σ). Without an IRF (fwhm 0) the terms start as a step at t0.
 
 Measured IRF (irf=(t, y), e.g. the Kerr gate's response to scattered pump light): it is cleaned (edge baseline
@@ -172,23 +175,51 @@ def evaluate(model, values: dict, t, n=1, kernel: dict | None = None):
     return out
 
 
-def fit_trace(t, y, sigma=None, model='exp', n=2, fwhm=0.1, fit_fwhm=False, t0=0.0, fit_t0=True, offset=True,
+OFFSETS = ('pre_t0', 'free', 'none')
+
+
+def fit_trace(t, y, sigma=None, model='exp', n=2, fwhm=0.1, fit_fwhm=False, t0=0.0, fit_t0=True, offset='pre_t0',
               t_range=None, initial=None, fixed=None, weights='sigma', irf=None) -> FitResult:
     """Fit y(t). fixed: names held at their initial value. weights: 'sigma' (use sigma where finite), 'poisson'
     (1/√|y|, for raw counts) or 'none'. irf: a measured IRF as (t, y) on the same time axis (then fwhm is
-    reported as the IRF's equivalent width and not fitted)."""
+    reported as the IRF's equivalent width and not fitted). offset: 'pre_t0' (fixed at the mean of the points
+    before t0 − 2·FWHM, from the whole trace, not only t_range; a free offset with a warning when fewer than two
+    points are there), 'free', or 'none'; True / False mean 'free' / 'none' (projects saved before 2026-12-11)."""
     kernel = irf_kernel(*irf) if irf is not None else None
     if kernel:
         fwhm, fit_fwhm = kernel['fwhm_equiv'], False
     t = np.asarray(t, float); y = np.asarray(y, float)
     sel = np.isfinite(t) & np.isfinite(y)
+    offset = {True: 'free', False: 'none', None: 'none'}.get(offset, offset)
+    if offset not in OFFSETS:
+        raise ValueError(f'offset must be one of {", ".join(OFFSETS)}')
+    notes, pre_t0 = [], None
+    if offset == 'pre_t0':
+        edge = float(t0) - 2 * max(float(fwhm), 0.0)      # before the instrument response reaches the signal
+        pick = sel & (t < edge)
+        vals = y[pick][np.argsort(t[pick], kind='stable')]
+        # the last points before the edge can already be on the rise (a response wider than the FWHM given):
+        # drop the run of points next to the edge that lie more than 5 robust σ (1.4826 × MAD) from the median;
+        # an outlier further back is noise and stays in the mean
+        base = vals
+        if len(vals):
+            med = float(np.median(vals)); mad = 1.4826 * float(np.median(np.abs(vals - med)))
+            far = np.abs(vals - med) > 5 * mad
+            n_rise = len(vals) - (int(np.flatnonzero(~far)[-1]) + 1 if (~far).any() else 0)
+            base = vals[:len(vals) - n_rise]
+        if len(base) >= 2:
+            pre_t0 = dict(value=float(np.mean(base)), points=int(len(base)), dropped=int(len(vals) - len(base)),
+                          edge=edge)
+        else:
+            offset = 'free'
+            notes.append(f'Fewer than two delays before t0 − 2·FWHM ({edge:.3g}) for the offset: fitted freely')
     if t_range is not None:
         lo, hi = t_range
         if lo is not None: sel &= t >= lo
         if hi is not None: sel &= t <= hi
     ts, ys = t[sel], y[sel]
     names = _names(model, n)
-    npar = len(names) + 1 + 1 + int(offset)
+    npar = len(names) + 1 + 1 + int(offset == 'free')
     if len(ts) < npar + 3:
         raise ValueError(f'Too few points ({len(ts)}) for this model ({npar} parameters)')
 
@@ -229,9 +260,11 @@ def fit_trace(t, y, sigma=None, model='exp', n=2, fwhm=0.1, fit_fwhm=False, t0=0
     fixed = set(fixed or [])
     if not fit_t0: fixed.add('t0')
     if not fit_fwhm: fixed.add('fwhm')
-    all_names = names + ['t0', 'fwhm'] + (['offset'] if offset else [])
+    if pre_t0 is not None:
+        guess['offset'] = pre_t0['value']; fixed.add('offset')
+    all_names = names + ['t0', 'fwhm'] + (['offset'] if offset != 'none' else [])
     free = [k for k in all_names if k not in fixed]
-    if not offset:
+    if offset == 'none':
         guess['offset'] = 0.0
 
     if weights == 'sigma' and sigma is not None:
@@ -285,7 +318,7 @@ def fit_trace(t, y, sigma=None, model='exp', n=2, fwhm=0.1, fit_fwhm=False, t0=0
     except np.linalg.LinAlgError:
         errs = np.full(len(free), np.nan)
     stderr = {k: float(e * values[k]) if k in logp else float(e) for k, e in zip(free, errs)}
-    warnings = []
+    warnings = list(notes)
     if not res.success:
         warnings.append('Fit did not converge: ' + res.message)
     if np.any(res.active_mask != 0):
@@ -321,6 +354,7 @@ def fit_trace(t, y, sigma=None, model='exp', n=2, fwhm=0.1, fit_fwhm=False, t0=0
                      residuals=ys - pred, chi2_red=chi2, curve_t=curve_t,
                      curve_y=evaluate(model, values, curve_t, n, kernel),
                      settings=dict(model=model, n=n, fwhm=fwhm, fit_fwhm=fit_fwhm, t0=t0, fit_t0=fit_t0, offset=offset,
+                                   pre_t0=pre_t0,
                                    irf='measured' if kernel else ('gaussian' if fwhm > 0 else 'none'),
                                    t_range=t_range, fixed=sorted(fixed), weights=weights, weighted=weighted),
                      warnings=warnings)

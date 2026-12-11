@@ -18,6 +18,7 @@ from ..widgets import (Card, Segmented, button, checkbox, field, fmt, hbox, hr, 
 from .base import Page, Switch
 
 FIX_COL = 5
+OFFSET_CHOICES = [('pre_t0', '零点前平均（固定）'), ('free', '拟合'), ('none', '无')]
 PARAM_TITLES = {'t0': 't₀', 'fwhm': 'IRF FWHM', 'offset': '偏置', 'beta': 'β', 'k': 'k（双分子）'}
 
 
@@ -81,8 +82,13 @@ class FitPage(Page):
         self.n = QSpinBox(); self.n.setRange(1, 5); self.n.setValue(2)
         self.n.valueChanged.connect(self._model_changed)
         self.n_field = p.add(field('指数分量数', self.n))
-        self.offset = checkbox('含常数偏置', True)
-        p.add(self.offset)
+        self.offset = QComboBox()
+        for key, text in OFFSET_CHOICES:
+            self.offset.addItem(text, key)
+        self.offset.setToolTip('零点前平均：取 t < t₀ − 2·FWHM 的点的平均（先去掉已在上升沿上的点），固定不拟合。\n'
+                               '拟合：作为自由参数（不加权时会被峰值附近的大数值左右，可能远高于零点前的水平）。')
+        self.offset.currentIndexChanged.connect(lambda *_: self._fill_table(self.result))
+        p.add(field('常数偏置', self.offset))
         p.add(hr())
         p.add(sec('仪器响应'))
         self.irf = Segmented([('gaussian', '高斯'), ('measured', '实测'), ('none', '无')], 'gaussian')
@@ -133,7 +139,7 @@ class FitPage(Page):
     def settings(self) -> dict:
         model = self.model.value()
         s = dict(center=parse_float(self.center_wl.text()), half_width=parse_float(self.half.text()), model=model,
-                 n=self.n.value() if model == 'exp' else 1, offset=self.offset.isChecked(),
+                 n=self.n.value() if model == 'exp' else 1, offset=self.offset.currentData(),
                  t0=parse_float(self.t0.text()), fit_t0=self.fit_t0.isChecked(),
                  weights=self.weights.currentData(), skip_svd=self.skip_svd.isChecked())
         mode = self.irf.value()
@@ -153,8 +159,8 @@ class FitPage(Page):
             name = self.table.item(r, 0).data(Qt.UserRole)
             text = self.table.item(r, 1).text().strip()
             fix = self.table.cellWidget(r, FIX_COL).findChild(QCheckBox).isChecked()
-            if name in ('t0', 'fwhm'):
-                continue          # set by the fields above
+            if name in ('t0', 'fwhm') or (name == 'offset' and self.offset.currentData() == 'pre_t0'):
+                continue          # set by the fields above (the pre-t0 offset is computed from the trace)
             if text:
                 try:
                     initial[name] = parse_float(text)
@@ -173,7 +179,8 @@ class FitPage(Page):
     def apply_settings(self, s: dict):
         self.center_wl.setText(fmt(s.get('center'), 6)); self.half.setText(fmt(s.get('half_width', 2)))
         self.model.setValue(s.get('model', 'exp')); self.n.setValue(int(s.get('n', 2)))
-        self.offset.setChecked(bool(s.get('offset', True)))
+        offset = {True: 'free', False: 'none'}.get(s.get('offset', 'pre_t0'), s.get('offset', 'pre_t0'))
+        self.offset.setCurrentIndex(max(0, self.offset.findData(offset)))     # True / False: projects before 12-11
         self.t0.setText(fmt(s.get('t0', 0))); self.fit_t0.setChecked(bool(s.get('fit_t0', True)))
         if s.get('irf_file'):
             self.irf.setValue('measured'); self.irf_file.setText(s['irf_file'])
@@ -275,7 +282,7 @@ class FitPage(Page):
         model = self.model.value()
         n = self.n.value() if model == 'exp' else 1
         from trcore.fit import _names
-        names = _names(model, n) + ['t0', 'fwhm'] + (['offset'] if self.offset.isChecked() else [])
+        names = _names(model, n) + ['t0', 'fwhm'] + (['offset'] if self.offset.currentData() != 'none' else [])
         old = {}
         for i in range(self.table.rowCount()):
             it = self.table.item(i, 0)
@@ -291,6 +298,12 @@ class FitPage(Page):
             b = QTableWidgetItem(given)
             if name in ('t0', 'fwhm'):
                 b = QTableWidgetItem('—'); b.setFlags(Qt.ItemIsEnabled); b.setToolTip('在右侧设置')
+            elif name == 'offset' and self.offset.currentData() == 'pre_t0':
+                b = QTableWidgetItem('零点前平均'); b.setFlags(Qt.ItemIsEnabled)
+                pre = (r.settings.get('pre_t0') if r is not None else None) or {}
+                b.setToolTip(f"t < {fmt(pre['edge'], 3)} 的 {pre['points']} 个点"
+                             + (f"（另去掉 {pre['dropped']} 个已在上升沿上的点）" if pre.get('dropped') else '')
+                             if pre else '拟合时取 t < t₀ − 2·FWHM 的点的平均')
             fitted = r.values.get(name) if r is not None else None
             v = QTableWidgetItem(fmt(fitted, 5) if fitted is not None else '—'); v.setFlags(Qt.ItemIsEnabled)
             se = r.stderr.get(name) if r is not None else None
