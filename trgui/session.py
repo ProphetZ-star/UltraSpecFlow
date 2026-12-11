@@ -162,7 +162,7 @@ class Session(QObject):
         ds = load(path, importer, cancel=cancel, **options)
         if stamp != _stat(path):
             raise ValueError('读取期间文件发生变化，请重新读取')
-        return ds
+        return ds.with_(meta={**ds.meta, 'source_stat_at_read': stamp})
 
     def cache_raw(self, key, ds):
         def size(data):
@@ -175,10 +175,13 @@ class Session(QObject):
             total -= size(self._raw.popitem(last=False)[1])
 
     def accept_import(self, entry, ds, importer, options):
+        stamp = _stat(entry.path(self.project.base))
+        if stamp is None or ds.meta.get('source_stat_at_read', stamp) != stamp:
+            raise ValueError('读取后源文件已改变或移除，请重新导入')
         entry.importer, entry.import_options = importer, dict(options)
         entry.sha256 = ds.meta['source_sha256']
         path = entry.path(self.project.base)
-        key = (str(path), str(_stat(path)), importer, json.dumps(options, sort_keys=True, ensure_ascii=False))
+        key = (str(path), str(stamp), importer, json.dumps(options, sort_keys=True, ensure_ascii=False))
         self.cache_raw(key, ds)
         self.dirty = True
 

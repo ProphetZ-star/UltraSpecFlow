@@ -35,3 +35,16 @@ def test_row_options_and_cache(tmp_path):
     app.processEvents()
     win.s.dirty = False
     win.close()
+
+def test_replacement_during_reimport_keeps_old_entry(tmp_path):
+    import pytest
+    path = tmp_path / 'signal.csv'
+    path.write_text('Delay (ps),500,600\n0,1,1\n1,2,2\n')
+    session = Session()
+    entry = session.add_entry(path, 'matrix', {}, 'TA-默认', {})
+    old_hash = entry.sha256
+    result = session.read_source(path, 'matrix', {'t_unit': 'ns'})
+    path.unlink()
+    with pytest.raises(ValueError, match='源文件'):
+        session.accept_import(entry, result, 'matrix', {'t_unit': 'ns'})
+    assert entry.sha256 == old_hash and entry.import_options == {}

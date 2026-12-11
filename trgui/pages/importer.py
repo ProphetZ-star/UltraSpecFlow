@@ -254,7 +254,7 @@ class ImportPage(Page):
 
     def kind_text(self, path):
         if self.importer(path) == 'kerr_h5':
-            return 'Kerr HDF5 · TRPL'
+            return 'Kerr HDF5 · TRPL · ps / 文件光谱轴'
         opts = self.options(path)
         return '矩阵 · {} · {} / {}'.format(opts.get('kind', 'TA'), opts.get('t_unit', '自动'), opts.get('wl_unit', '自动'))
 
@@ -390,7 +390,14 @@ class ImportPage(Page):
                     ds = self.s.read_source(r['path'], imp, opts, cancel)
                     if cancel.is_set():
                         break
-                    before = self.s.read_source(r['path'], r['target'].importer, r['target'].import_options, cancel) if r.get('target') else None
+                    before = None
+                    if r.get('target'):
+                        try:
+                            before = self.s.read_source(r['path'], r['target'].importer, r['target'].import_options, cancel)
+                        except InterruptedError:
+                            raise
+                        except (OSError, ValueError):
+                            pass  # The old settings may no longer fit a replacement file.
                     out.append((r, imp, opts, ds, before, ''))
                 except InterruptedError:
                     break
@@ -400,6 +407,7 @@ class ImportPage(Page):
 
         def done(results):
             first = None
+            registered = 0
             self._cancel = None
             self.cancel_btn.hide()
             if self.s.project is not project:
@@ -415,21 +423,34 @@ class ImportPage(Page):
                 if r['temp'] is not None: meta['temperature_K'] = r['temp']
                 if r.get('pol') and not meta.get('polarization'): meta['polarization'] = r['pol']
                 value = {'fluence': r['flu'], 'temperature': r['temp'], 'power': r.get('power')}.get(series)
-                if before is not None:
+                if r.get('target') is not None:
                     entry = r['target']
                     if not any(e is entry for e in self.s.entries):
                         continue
                     def summary(data):
                         counts = data.aux.get('frame_counts')
                         return data.summary() + (f' · 有效帧 {int(counts.sum())}' if counts is not None else '')
-                    if QMessageBox.question(self.center, '确认重导', summary(before) + '\\n→ ' + summary(ds)) != QMessageBox.Yes:
+                    previous = summary(before) if before is not None else '原设置已无法读取当前文件'
+                    details = f'原设置（按当前源文件）：{previous}\n新设置：{summary(ds)}'
+                    if entry.sha256 != ds.meta['source_sha256']:
+                        details += '\n源文件内容与项目记录不同，确认后更新文件指纹。'
+                    if QMessageBox.question(self.center, '确认重导', details) != QMessageBox.Yes:
                         continue
-                    self.s.accept_import(entry, ds, imp, opts)
+                    try:
+                        self.s.accept_import(entry, ds, imp, opts)
+                    except ValueError as exc:
+                        r['status'], r['error'] = '读取失败', str(exc)
+                        continue
                     self.s.recipeChanged.emit()
                     self.s.figuresChanged.emit()
                     r.pop('target', None)
                 else:
-                    entry = self.s.add_entry(r['path'], imp, opts, tpl, meta, series or '', value, loaded=ds)
+                    try:
+                        entry = self.s.add_entry(r['path'], imp, opts, tpl, meta, series or '', value, loaded=ds)
+                    except ValueError as exc:
+                        r['status'], r['error'] = '读取失败', str(exc)
+                        continue
+                registered += 1
                 r['status'] = '已导入'
                 if first is None:
                     first = next(i for i, e in enumerate(self.s.entries) if e is entry)
@@ -437,9 +458,14 @@ class ImportPage(Page):
             self.s.entriesChanged.emit()
             if first is not None:
                 self.s.set_current(first)
-                n = sum(1 for r, *_rest, err in results if not err)
-                self.s.message.emit(f'已导入 {n} 个文件')
+                self.s.message.emit(f'已导入 {registered} 个文件')
                 self.win.show_page('explore')
             self.refresh()
 
-        self.s.run_async('导入', work, done, lambda _d: self._update_go())
+        def failed(message):
+            self._cancel = None
+            self.cancel_btn.hide()
+            self._update_go()
+            self.s.message.emit(message)
+
+        self.s.run_async('导入', work, done, failed)
