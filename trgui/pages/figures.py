@@ -31,7 +31,7 @@ class FiguresPage(Page):
         super().__init__(session, window)
         self._filling = False
         outer = QVBoxLayout(self.center); outer.setContentsMargins(12, 12, 12, 12)
-        split = QSplitter(Qt.Horizontal); split.setChildrenCollapsible(False); split.setHandleWidth(8)
+        self.split = split = QSplitter(Qt.Horizontal); split.setChildrenCollapsible(False); split.setHandleWidth(8)
         self.list_card = Card('出图任务')
         self.list_card.add_head(button('复制', 'small', self.duplicate))
         self.list_card.add_head(button('删除', 'small', self.delete))
@@ -140,10 +140,22 @@ class FiguresPage(Page):
         sel = self._selection()
         return self.s.project.figures[sel[0]] if sel else None
 
+    def layout_preview(self):
+        narrow = self.win.width() <= 1240
+        self.split.setOrientation(Qt.Vertical if narrow else Qt.Horizontal)
+        spec = self._spec()
+        png = spec.get('png') if spec else None
+        self.prev_card.setVisible(not narrow or bool(png and Path(png).is_file()))
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(1, QHeaderView.Interactive if narrow else QHeaderView.ResizeToContents)
+        if narrow:
+            self.table.setColumnWidth(1, 105)
+
     def _selected(self):
         if self._filling:
             return
         f = self._spec()
+        self.layout_preview()
         for w in self.opt_box:
             w.setEnabled(f is not None)
         if f is None:
