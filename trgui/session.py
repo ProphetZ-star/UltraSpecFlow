@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 import copy
+from functools import wraps
 import hashlib
 import json
 from pathlib import Path
@@ -93,7 +94,23 @@ class _Task(QRunnable):
         self.signals.done.emit(result)
 
 
+def recipe_edit(method):
+    @wraps(method)
+    def record(session, *args, **kwargs):
+        entry = session.entry
+        before = session._recipe_state(entry)
+        result = method(session, *args, **kwargs)
+        after = session._recipe_state(entry)
+        if before != after:
+            session._undo.append((entry, before, after))
+            session._redo.clear()
+            session.historyChanged.emit()
+        return result
+    return record
+
+
 class Session(QObject):
+    historyChanged = Signal()
     entriesChanged = Signal()          # datasets added, removed or renamed
     currentChanged = Signal()          # another dataset is in view
     recipeChanged = Signal()           # the recipe of the dataset in view changed (or its import options)
@@ -108,6 +125,7 @@ class Session(QObject):
         self.project = Project(templates={k: recipe_dict(v) for k, v in DEFAULT_TEMPLATES.items()})
         self.index = -1
         self.scope = 'template'
+        self._undo, self._redo = [], []
         self.dirty = False
         self._raw: OrderedDict = OrderedDict()
         self._proc: OrderedDict = OrderedDict()
@@ -212,10 +230,46 @@ class Session(QObject):
     def template_users(self, name: str) -> int:
         return sum(1 for e in self.entries if e.template == name)
 
+    @recipe_edit
     def set_scope(self, scope: str):
         if scope != self.scope:
             self.scope = scope
             self.scopeChanged.emit()
+
+    def _recipe_state(self, entry):
+        local = (entry.template, entry.recipe, entry.overrides) if entry else None
+        return copy.deepcopy((self.scope, self.project.templates, local))
+
+    def undo(self):
+        self._restore_edit(self._undo, self._redo, False)
+
+    def redo(self):
+        self._restore_edit(self._redo, self._undo, True)
+
+    def _restore_edit(self, source, target, forward):
+        if not source:
+            return
+        entry, before, after = edit = source.pop()
+        scope, templates, local = copy.deepcopy(after if forward else before)
+        changed = {key for key, value in templates.items() if self.project.templates.get(key) != value}
+        self.scope, self.project.templates = scope, templates
+        present = any(e is entry for e in self.entries)
+        if present:
+            entry.template, entry.recipe, entry.overrides = local
+        affected = sum(self.template_users(name) for name in changed)
+        target.append(edit)
+        self.dirty = True
+        self.scopeChanged.emit()
+        self.recipeChanged.emit()
+        self.entriesChanged.emit()
+        self.figuresChanged.emit()
+        self.historyChanged.emit()
+        self.message.emit(('已重做' if forward else '已撤销') + (f'模板修改，影响 {affected} 份数据' if changed else '处理链操作'))
+
+    def _clear_history(self):
+        self._undo.clear()
+        self._redo.clear()
+        self.historyChanged.emit()
 
     def _base(self) -> Recipe:
         """The recipe edits in 'template' scope go to: the template, or the dataset's own recipe."""
@@ -257,6 +311,7 @@ class Session(QObject):
     def _scope_is_one(self, scope):
         return (scope or self.scope) == 'one' and self.follows_template()
 
+    @recipe_edit
     def set_params(self, step: str, params: dict, scope: str | None = None):
         if self._scope_is_one(scope):
             base = self.step_values(step, 'template')
@@ -278,6 +333,7 @@ class Session(QObject):
             recipe.add(step, **_plain(params))
         self._store_base(recipe)
 
+    @recipe_edit
     def set_enabled(self, step: str, enabled: bool, scope: str | None = None):
         if self._scope_is_one(scope):
             te = self.template_entry(step)
@@ -298,6 +354,7 @@ class Session(QObject):
                 e['enabled'] = enabled
         self._store_base(recipe)
 
+    @recipe_edit
     def add_step(self, step: str, scope: str | None = None, **params):
         params = params or {k: v for k, v in STEPS[step].defaults.items()}
         if self._scope_is_one(scope):
@@ -308,6 +365,7 @@ class Session(QObject):
         recipe.add(step, **_plain(params))
         self._store_base(recipe)
 
+    @recipe_edit
     def remove_step(self, step: str, scope: str | None = None):
         """'template' scope: out of the template (or own recipe), for every dataset following it; an override for
         it on this dataset goes too. 'one' scope on a dataset following a template: switched off for this dataset
@@ -335,10 +393,12 @@ class Session(QObject):
             return f'从模板“{e.template}”移除（影响 {n} 份数据）', n
         return '从处理链移除这一步', 1
 
+    @recipe_edit
     def clear_override(self, step: str):
         if self.entry and self.entry.overrides.pop(step, None) is not None:
             self._changed()
 
+    @recipe_edit
     def detach(self):
         """Stop following the template: its effective recipe becomes the dataset's own."""
         e = self.entry
@@ -496,6 +556,7 @@ class Session(QObject):
 
     # ---- project files ----------------------------------------------------------------------------------------
     def new_project(self):
+        self._clear_history()
         self.project = Project(templates={k: recipe_dict(v) for k, v in DEFAULT_TEMPLATES.items()})
         self.index, self.dirty = -1, False
         self._raw.clear(); self._proc.clear(); self.fits.clear(); self.globals.clear()
@@ -507,6 +568,7 @@ class Session(QObject):
         for name, recipe in DEFAULT_TEMPLATES.items():
             project.templates.setdefault(name, recipe_dict(recipe))
         self.project = project
+        self._clear_history()
         self.index = 0 if project.entries else -1
         self.dirty = False
         self._raw.clear(); self._proc.clear(); self.fits.clear(); self.globals.clear()
