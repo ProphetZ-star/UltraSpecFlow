@@ -229,7 +229,7 @@ class FitPage(Page):
         if not self.center_wl.text().strip():
             wl = self.s.pins_wl[0][0] if self.s.pins_wl else (self.s.cursor[0] or float(np.median(ds.wl)))
             self.center_wl.setText(fmt(wl, 5))
-        self.fig_btn.setText('加入出图 · ' + ('decay_residuals' if ds.kind == 'TRPL' else 'kinetics_fit'))
+        self.fig_btn.setText('加入出图 · 拟合与残差')
         self._fill_table(self.result)
         self.draw()
         if getattr(self, '_refit', False):

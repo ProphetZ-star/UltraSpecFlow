@@ -469,14 +469,13 @@ class Session(QObject):
             result = self.run_fit(ds, p)
             f, tu_ = export.time_unit_for(ds, tu)
             export.fit_data(result, Path(csv_dir) / f'{name}_拟合数据.csv', f, tu_)
-            if ds.kind == 'TRPL':
-                irf = read_irf(p['irf_file'], p.get('irf_unit', 'auto')) if p.get('irf_file') else None
-                job, stats = export.decay_trace(result, ds, csv_dir, name, irf=irf, time_unit=tu)
-            else:
-                job, stats = export.kinetics_table(ds, [p['center']], csv_dir, name, half_width=p['half_width'],
-                                                   preset='kinetics_fit', time_unit=tu)
-            notes.append('图中的拟合线由 NatureStyle 在 Origin 里重新拟合，参数可能与 TR Studio 不同；'
-                         'TR Studio 的拟合见“_拟合数据.csv”')
+            irf = read_irf(p['irf_file'], p.get('irf_unit', 'auto')) if p.get('irf_file') else None
+            job = export.supplied_fit(result, ds, Path(csv_dir) / f'{name}.csv', p['center'], p['half_width'],
+                                      irf=irf, time_unit=tu)
+            model = {'exp': '指数', 'stretched': '拉伸指数', 'bimolecular': '双分子'}[result.model]
+            params = '，'.join(f'{k}={v:.5g}' for k, v in result.values.items())
+            notes.append(f'{model}拟合（时间单位 {ds.t_unit}） · {params}')
+            stats = {}
         elif spec['what'] == 'components':
             ds = self.processed(skip=('svd_denoise',) if p.get('skip_svd', True) else (), entry=entry)
             settings = {k: v for k, v in p.items() if k != 'which'}

@@ -123,14 +123,14 @@ def _fill_sparse_rows(z: np.ndarray, x: np.ndarray, max_fraction: float = 0.05) 
     return z, filled
 
 
-def _write_sparse(path: Path, header: list[str], table: np.ndarray) -> Path:
+def _write_sparse(path: Path, header: list[str], table: np.ndarray, precision=7) -> Path:
     """Like _write, with empty cells for NaN (data tables, not figure input)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, 'w', newline='', encoding='utf-8') as f:
         w = csv.writer(f)
         w.writerow(header)
         for row in table:
-            w.writerow(['' if not np.isfinite(v) else f'{v:.7g}' for v in row])
+            w.writerow(['' if not np.isfinite(v) else format(v, f'.{precision}g') for v in row])
     return path
 
 
@@ -147,7 +147,43 @@ def fit_data(result, path, time_unit_factor: float = 1.0, time_unit: str = 'ps')
     sig = result.sigma if result.sigma is not None else np.full(len(result.t), np.nan)
     return _write_sparse(Path(path), [f'Time ({time_unit})', 'Observed', 'Sigma', 'Fit', 'Residual'],
                          np.column_stack([result.t / time_unit_factor, result.y, sig, result.predicted,
-                                          result.residuals]))
+                                          result.residuals]), precision=17)
+
+
+def supplied_fit(result, ds, path, center, half_width, irf=None, time_unit=None):
+    """Write all measured delays, with numeric NaNs delimiting missing fit values."""
+    trace = kinetics(ds, center, half_width)
+    t = trace['t']
+    rows = np.searchsorted(t, result.t)
+    if not np.array_equal(t[rows], result.t):
+        raise ValueError('Fit and trace time axes differ')
+    pred = np.full(len(t), np.nan)
+    residual = pred.copy()
+    pred[rows], residual[rows] = result.predicted, result.residuals
+    factor, unit = time_unit_for(ds, time_unit)
+    header = [f'Time ({unit})', 'Observed', 'Fit', 'Residual']
+    cols = [t / factor, trace['y'], pred, residual]
+    if trace['sigma'] is not None:
+        header.append('Sigma')
+        cols.append(trace['sigma'])
+    if ds.kind == 'TRPL' and (irf is not None or result.values.get('fwhm', 0) > 0):
+        dt = t - result.values['t0']
+        if irf is not None:
+            from .fit import irf_kernel
+            kernel = irf_kernel(*irf)
+            response = np.interp(dt, kernel['u'], kernel['w'], left=0, right=0)
+        else:
+            response = np.exp(-0.5 * (dt * 2.354820045 / result.values['fwhm']) ** 2)
+        header.append('IRF')
+        cols.append(response * (max(0, np.nanmax(trace['y'])) / max(response.max(), 1e-300)))
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('w', newline='', encoding='utf-8') as stream:
+        writer = csv.writer(stream)
+        writer.writerow(header)
+        writer.writerows(zip(*cols))
+    options = dict(fit_from='columns', ytitle=axis_titles(ds)['signal'])
+    return FigureJob(recommended_preset('fit', ds.kind), [path], options, path.stem, '拟合与残差', ds.name)
 
 
 # ---- writers ----------------------------------------------------------------------------------------------
