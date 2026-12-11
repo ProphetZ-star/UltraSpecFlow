@@ -287,8 +287,10 @@ class FitPage(Page):
         for i in range(self.table.rowCount()):
             it = self.table.item(i, 0)
             if it is not None:
-                old[it.data(Qt.UserRole)] = (self.table.item(i, 1).text(),
-                                             self.table.cellWidget(i, FIX_COL).findChild(QCheckBox).isChecked())
+                given = self.table.item(i, 1)       # only what the user typed: not '—' or the pre-t0 label
+                box = self.table.cellWidget(i, FIX_COL).findChild(QCheckBox)
+                old[it.data(Qt.UserRole)] = ((given.text(), box.isChecked()) if given.flags() & Qt.ItemIsEditable
+                                             else ('', False))
         self.table.setRowCount(len(names))
         for i, name in enumerate(names):
             title = PARAM_TITLES.get(name, name.replace('tau', 'τ'))
