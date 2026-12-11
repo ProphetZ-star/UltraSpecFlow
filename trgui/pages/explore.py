@@ -38,15 +38,15 @@ class ExplorePage(Page):
         self.kin_card.add_head(button('去拟合', 'small', self.to_fit))
         self.kin_btn = self.kin_card.add_head(button('加入出图 · linlog_kinetics', 'small', self.add_kinetics))
         self.kin_pins = ChipBar('（还没有钉住的波长：在右侧“钉住此 λ”）')
-        self.kin_pins.toggled.connect(lambda v: self.s.toggle_pin('wl', v))
-        self.kin_pins.removed.connect(lambda v: self.s.unpin('wl', v))
+        self.kin_pins.toggled.connect(lambda v: self.s.edit_pin('wl', v))
+        self.kin_pins.removed.connect(lambda v: self.s.edit_pin('wl', v, remove=True))
         self.kin_card.add(self.kin_pins, 0)
         self.kin = CurvePlot(time_axis=True); self.kin_card.add(self.kin)
         self.spec_card = Card('光谱')
         self.spec_card.add_head(button('加入出图 · spectra_lines', 'small', self.add_spectra))
         self.spec_pins = ChipBar('（还没有钉住的延时）')
-        self.spec_pins.toggled.connect(lambda v: self.s.toggle_pin('t', v))
-        self.spec_pins.removed.connect(lambda v: self.s.unpin('t', v))
+        self.spec_pins.toggled.connect(lambda v: self.s.edit_pin('t', v))
+        self.spec_pins.removed.connect(lambda v: self.s.edit_pin('t', v, remove=True))
         self.spec_card.add(self.spec_pins, 0)
         self.spec = CurvePlot(time_axis=False); self.spec_card.add(self.spec)
         lower.addWidget(self.kin_card); lower.addWidget(self.spec_card)
@@ -115,17 +115,17 @@ class ExplorePage(Page):
         self.redraw()
 
     def _default_pins(self):
-        if self.s.pins_wl or self.s.pins_t:
+        if self.s.entry.pins:
             return
         z = np.abs(np.nan_to_num(self.view.z))
         if not z.size:
             return
         j = int(np.argmax(np.mean(z, axis=0)))     # strongest column on average, not a single noisy point
-        self.s.pins_wl.append([float(round(self.view.wl[j], 1)), False])
+        self.s.pin('wl', self.view.wl[j], notify=False)
         tmax = float(self.view.t.max())
         for t in (0.5, 5.0, 50.0, 500.0):
             if t < tmax * 0.8:
-                self.s.pins_t.append([float(self.view.t[nearest(self.view.t, t)]), False])
+                self.s.pin('t', self.view.t[nearest(self.view.t, t)], notify=False)
 
     def redraw(self, *_):
         self.map.set_scale(self.tscale.value()); self.kin.set_scale(self.tscale.value())
@@ -180,8 +180,8 @@ class ExplorePage(Page):
         mode = self.norm.value()
         unit = self.ds.wl_unit
         self.kin.reset(); self.spec.reset()
-        self.kin_pins.set_pins(self.s.pins_wl, unit, style.PIN_COLORS)
-        self.spec_pins.set_pins(self.s.pins_t, self.ds.t_unit, style.PIN_COLORS)
+        self.kin_pins.set_pins(self.s.pin_rows('wl'), unit, style.PIN_COLORS)
+        self.spec_pins.set_pins(self.s.pin_rows('t'), self.ds.t_unit, style.PIN_COLORS)
         problems = []
 
         def norm(x, y, at):

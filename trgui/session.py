@@ -113,8 +113,6 @@ class Session(QObject):
         self._proc: OrderedDict = OrderedDict()
         self.fits: dict = {}           # id(entry) -> (settings, FitResult)
         self.globals: dict = {}        # id(entry) -> (settings, GlobalResult)
-        self.pins_wl: list = []        # [[value, hidden]]
-        self.pins_t: list = []
         self.cursor = (None, None)     # (λ, t)
         self.fit_center = None         # λ handed from Explore to Fit
         self._pool = QThreadPool.globalInstance()
@@ -350,22 +348,59 @@ class Session(QObject):
         return self.recipe().ordered() if self.entry else []
 
     # ---- pins -------------------------------------------------------------------------------------------------
-    def pin(self, axis: str, value: float):
-        pins = self.pins_wl if axis == 'wl' else self.pins_t
-        if not any(abs(p[0] - value) < 1e-9 for p in pins):
-            pins.append([float(value), False])
-            pins.sort(key=lambda p: p[0])
+    @staticmethod
+    def convert_pin(value, unit, target):
+        from trcore.steps import HC_EV_NM
+        if unit == target:
+            return value
+        if unit in ('ps', 'ns') and target in ('ps', 'ns'):
+            return value * (1000. if unit == 'ns' else .001)
+        if value <= 0 or unit not in ('nm', 'eV', 'cm⁻¹') or target not in ('nm', 'eV', 'cm⁻¹'):
+            return None
+        nm = value if unit == 'nm' else (HC_EV_NM if unit == 'eV' else 1e7) / value
+        return nm if target == 'nm' else (HC_EV_NM if target == 'eV' else 1e7) / nm
+
+    def pin_rows(self, axis):
+        if not self.entry:
+            return []
+        ds = self.processed()
+        grid, unit = (ds.wl, ds.wl_unit) if axis == 'wl' else (ds.t, ds.t_unit)
+        rows = []
+        for pin in self.entry.pins.get(axis, []):
+            value = self.convert_pin(pin['value'], pin['unit'], unit)
+            valid = value is not None and grid.min()-1e-10 <= value <= grid.max()+1e-10
+            rows.append((pin, value, bool(valid)))
+        return rows
+
+    def _active_pins(self, axis):
+        return [(value, pin['hidden']) for pin, value, valid in self.pin_rows(axis) if valid]
+
+    @property
+    def pins_wl(self):
+        return self._active_pins('wl')
+
+    @property
+    def pins_t(self):
+        return self._active_pins('t')
+
+    def pin(self, axis, value, notify=True):
+        if any(v is not None and abs(v-value) < 1e-9 for _, v, _ in self.pin_rows(axis)):
+            return
+        ds = self.processed()
+        unit = ds.wl_unit if axis == 'wl' else ds.t_unit
+        self.entry.pins.setdefault(axis, []).append(dict(value=float(value), unit=unit, hidden=False))
+        if notify:
+            self.dirty = True
             self.pinsChanged.emit()
 
-    def unpin(self, axis: str, value: float):
-        pins = self.pins_wl if axis == 'wl' else self.pins_t
-        pins[:] = [p for p in pins if p[0] != value]
-        self.pinsChanged.emit()
-
-    def toggle_pin(self, axis: str, value: float):
-        for p in (self.pins_wl if axis == 'wl' else self.pins_t):
-            if p[0] == value:
-                p[1] = not p[1]
+    def edit_pin(self, axis, index, remove=False):
+        pins = self.entry.pins[axis]
+        if remove:
+            pins.pop(int(index))
+        else:
+            p = pins[int(index)]
+            p['hidden'] = not p['hidden']
+        self.dirty = True
         self.pinsChanged.emit()
 
     # ---- fits -------------------------------------------------------------------------------------------------
@@ -499,7 +534,6 @@ class Session(QObject):
         self.project = Project(templates={k: recipe_dict(v) for k, v in DEFAULT_TEMPLATES.items()})
         self.index, self.dirty = -1, False
         self._raw.clear(); self._proc.clear(); self.fits.clear(); self.globals.clear()
-        self.pins_wl, self.pins_t = [], []
         self.entriesChanged.emit(); self.currentChanged.emit(); self.figuresChanged.emit()
 
     def open_project(self, path):

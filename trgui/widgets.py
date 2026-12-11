@@ -242,8 +242,9 @@ class ChipBar(QWidget):
         clear_layout(self.lay)
         if not pins and self.empty_text:
             self.lay.addWidget(label(self.empty_text, 'quiet'))
-        for i, (v, hidden) in enumerate(pins):
-            c = Chip(v, f'{fmt(v)} {unit}', colors[i % len(colors)], hidden)
+        for i, (pin, v, available) in enumerate(pins):
+            text = f'{fmt(v)} {unit}' if v is not None else f'{fmt(pin["value"])} {pin["unit"]}'
+            c = Chip(i, text if available else text + '（超范围）', colors[i % len(colors)], pin['hidden'] or not available)
             c.toggled.connect(self.toggled); c.removed.connect(self.removed)
             self.lay.addWidget(c)
         self.lay.addStretch(1)

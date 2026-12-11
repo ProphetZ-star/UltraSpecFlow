@@ -69,6 +69,8 @@ class Entry:
     overrides: dict = field(default_factory=dict)   # {step: {param: value, 'enabled': bool}} for this dataset only
     analysis: dict = field(default_factory=dict)    # {'fit': {...}, 'global': {...}}: settings + result summary
 
+    pins: dict = field(default_factory=dict)
+
     def path(self, base: Path | None = None) -> Path:
         p = Path(self.source)
         return base / p if not p.is_absolute() and base is not None else p
