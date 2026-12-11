@@ -37,6 +37,7 @@ class FitPage(Page):
         super().__init__(session, window)
         self._entry_seen = None
         self._unit = None
+        self._unit_blocked = False
         self._syncing = False
         self.result = None
         self.result_key = None
@@ -73,7 +74,9 @@ class FitPage(Page):
         with self._sync():
             self._build_panel()
         self.table.itemChanged.connect(self._edited)
-        for field in (self.center_wl, self.half, self.t_lo, self.t_hi, self.base_lo, self.base_hi,
+        for field in (self.center_wl, self.half):
+            field.textChanged.connect(self._window_edited)
+        for field in (self.t_lo, self.t_hi, self.base_lo, self.base_hi,
                       self.t0, self.fwhm, self.irf_file):
             field.textChanged.connect(self._edited)
         for box in (self.fit_t0, self.fit_fwhm, self.skip_svd):
@@ -95,6 +98,13 @@ class FitPage(Page):
         self.fig_btn.setEnabled(enabled)
         self.export_btn.setEnabled(enabled)
 
+    def _window_edited(self, *_):
+        if not self._syncing:
+            self.unit_note.clear()
+            self.unit_note.hide()
+            self._unit_blocked = False
+            self._edited()
+
     def _edited(self, *_):
         if not self._syncing and self.s.entry is not None and self._entry_seen is self.s.entry:
             self.draw()
@@ -106,6 +116,8 @@ class FitPage(Page):
         self.center_wl = QLineEdit(); self.half = QLineEdit('2')
         self.wl_field = field('中心 λ', self.center_wl)
         p.add(hbox(self.wl_field, field('半宽 ±', self.half)))
+        self.unit_note = p.add(label('', 'warn', wrap=True))
+        self.unit_note.hide()
         self.t_lo = QLineEdit(); self.t_hi = QLineEdit()
         self.t_lo.setPlaceholderText('最早'); self.t_hi.setPlaceholderText('最晚')
         p.add(hbox(field('拟合起 (ps)', self.t_lo), field('拟合止 (ps)', self.t_hi)))
@@ -290,7 +302,11 @@ class FitPage(Page):
         handed, self.s.fit_center = self.s.fit_center, None
         refit = False
         problem = None
-        if self._entry_seen is not e:
+        if self._entry_seen is not e or previous != self._unit or handed is not None:
+            self.unit_note.clear()
+            self.unit_note.hide()
+        if self._entry_seen is not e or self._unit_blocked:
+            self._unit_blocked = False
             self._entry_seen = e
             self._expired = False
             self.result = self.result_key = None
@@ -301,8 +317,13 @@ class FitPage(Page):
             settings = saved[0] if saved else stored.get('settings')
             if settings:
                 try:
+                    settings, notice = self.s.legacy_spectral_params(e, ds, settings)
                     settings = self.s.fit_settings_for(ds, settings)
+                    if notice and handed is None:
+                        self.unit_note.setText(notice)
+                        self.unit_note.show()
                 except ValueError as exc:
+                    self._unit_blocked = not settings.get('wl_unit')
                     problem = str(exc)
                     settings = dict(settings, center=None, half_width=None)
                 self._apply_settings(settings)
@@ -328,6 +349,7 @@ class FitPage(Page):
         if handed is not None:
             center, half = handed
             self.center_wl.setText(_number(center)); self.half.setText(_number(half))
+            self._unit_blocked = False
             problem, refit = None, False
             self.error.hide()
         if problem:

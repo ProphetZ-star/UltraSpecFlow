@@ -1,5 +1,6 @@
 """Regression tests for the two 2026-12-12 review findings."""
 import csv
+from copy import deepcopy
 import os
 
 import numpy as np
@@ -93,19 +94,106 @@ def test_repeated_handoff_and_live_unit_change(win):
     assert f.settings()['half_width'] == 0
 
 
-def test_legacy_task_and_missing_band_are_blocked(win, tmp_path):
+def _legacy_project(win, tmp_path, *, energy=False):
+    """Like a7203c7: hash the original unitless tasks, with independent data/figure keys."""
+    s, f = win.s, win.pages['fit']
+    if energy:
+        s.add_step('to_energy'); win.wait()
+    f.run(); win.wait(); f.add_figure()
+    c, h = f.settings()['center'], f.settings()['half_width']
+    s.add_figure('kinetics', dict(wavelengths=[c] if energy else [c, 532.], half_width=h))
+    s.add_figure('spectra', dict(delays=[1.], normalize='point', norm_at=c))
+    tau = f.result.taus()
+    ref = [_csv(s, spec, tmp_path/'reference') for spec in s.project.figures]
+    del s.entry.analysis['fit']['settings']['wl_unit']
+    for spec in s.project.figures:
+        del spec['params']['wl_unit']
+        spec.update(status='ok', generated_key=s.figure_key(spec), note='')
+    path = tmp_path/'legacy.trsproj'
+    s.save_project(path)
+    return path, tau, ref
+
+
+@pytest.mark.parametrize('energy', [False, True])
+def test_legacy_matching_keys_preserve_results_silently(win, tmp_path, energy):
+    s, f = win.s, win.pages['fit']
+    path, tau, ref = _legacy_project(win, tmp_path, energy=energy)
+    original = path.read_bytes()
+    assert not s.open_project(path)
+    assert 'wl_unit' not in s.entry.analysis['fit']['settings']
+    win.wait()
+    assert f.result.taus() == tau
+    assert f.unit_note.isHidden() and not f.unit_note.text()
+    unit = 'eV' if energy else 'nm'
+    assert s.entry.analysis['fit']['settings']['wl_unit'] == unit
+    for spec, expected in zip(s.project.figures, ref):
+        assert s.figure_state(spec) == 'ok'
+        np.testing.assert_array_equal(_csv(s, spec, tmp_path/'rebuilt'), expected)
+        assert spec['params']['wl_unit'] == unit
+        assert '旧任务' not in spec['note'] and s.figure_state(spec) == 'ok'
+    upgraded = tmp_path/'upgraded.trsproj'
+    s.save_project(upgraded)
+    assert path.read_bytes() == original
+    assert not s.open_project(upgraded)
+    assert all(p['params']['wl_unit'] == unit for p in s.project.figures)
+
+
+def test_legacy_changed_recipe_warns_without_active_conversion(win, tmp_path):
+    s, f = win.s, win.pages['fit']
+    path, _, _ = _legacy_project(win, tmp_path)
+    s.open_project(path)
+    s.add_step('crop', t_min=-1., t_max=19.)
+    s.add_step('to_energy')
+    s.set_enabled('to_energy', False)
+    win.wait()
+    assert f.result is not None
+    assert '按 nm 解释' in f.unit_note.text() and '604 ± 2 nm（5 列）' in f.unit_note.text()
+    assert not f.unit_note.isHidden() and '请核对' in f.unit_note.text()
+    assert s.entry.analysis['fit']['settings']['wl_unit'] == 'nm'
+    for spec in s.project.figures:
+        _csv(s, spec, tmp_path/'rebuilt')
+        assert '按 nm 解释' in spec['note'] and '请核对' in spec['note']
+        assert spec['params']['wl_unit'] == 'nm'
+        assert s.figure_state(spec) == 'stale'
+    assert '532 ± 2 nm（5 列）' in s.project.figures[1]['note']
+    assert '604 ± 2 nm（5 列）' in s.project.figures[1]['note']
+
+
+def test_legacy_figure_uses_own_key_and_own_entry(win, tmp_path):
+    s, f = win.s, win.pages['fit']
+    path, _, _ = _legacy_project(win, tmp_path)
+    s.open_project(path); win.wait()
+    assert f.unit_note.isHidden()
+    spec = s.project.figures[1]
+    spec.update(status='new', generated_key='')
+    s.add_entry(tmp_path/'signal.csv', 'matrix', {}, '', {})
+    s.set_current(1); s.add_step('to_energy')
+    _csv(s, spec, tmp_path/'other')
+    assert '按 nm 解释' in spec['note']
+    assert spec['params']['wl_unit'] == 'nm'
+
+
+def test_legacy_stale_energy_blocked_and_recovers(win, tmp_path):
+    s, f = win.s, win.pages['fit']
+    path, _, _ = _legacy_project(win, tmp_path)
+    s.open_project(path)
+    s.add_step('to_energy'); win.wait()
+    assert f.result is None and '单位' in f.error.text() and not f.center_wl.text()
+    assert 'wl_unit' not in s.entry.analysis['fit']['settings']
+    for spec in s.project.figures:
+        original = deepcopy(spec)
+        with pytest.raises(ValueError, match='旧任务缺少光谱单位，请按当前单位重新选择窗口并重新加入出图'):
+            s.build_figure(spec, tmp_path)
+        assert spec == original
+    s.set_enabled('to_energy', False); win.wait()
+    assert f.result is not None and f.settings()['center'] == 604.
+    assert '按 nm 解释' in f.unit_note.text()
+
+
+def test_missing_band_is_still_blocked(win, tmp_path):
     s, f = win.s, win.pages['fit']
     f.run(); win.wait(); f.add_figure()
     p = s.project.figures[0]
-    del p['params']['wl_unit']
-    del s.entry.analysis['fit']['settings']['wl_unit']
-    path = tmp_path/'legacy.trsproj'
-    s.save_project(path)
-    s.open_project(path); win.wait()
-    assert f.result is None and '单位' in f.error.text() and not f.center_wl.text()
-    p = s.project.figures[0]
-    with pytest.raises(ValueError, match='单位'):
-        s.build_figure(p, tmp_path)
     p['params'].update(wl_unit='nm', center=999.)
     with pytest.raises(ValueError, match='超出'):
         s.build_figure(p, tmp_path)

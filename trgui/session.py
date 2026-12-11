@@ -504,6 +504,39 @@ class Session(QObject):
             raise ValueError('光谱窗口内没有测量通道，请调整窗口，或将半宽设为 0 选最近通道')
         return center, half
 
+    def legacy_spectral_params(self, entry, ds, params, *, spec=None):
+        """Resolve pre-unit project fields against the original fingerprint, before adding wl_unit.
+
+        Return a copy. Only a completed fit or a successfully built figure may adopt the unit.
+        A figure has its own settings/history, independent of the last fit for this entry.
+        """
+        if params.get('wl_unit'):
+            return params, ''
+        if spec is None:
+            stored = (entry.analysis or {}).get('fit') or {}
+            unchanged = stored.get('data_key') == self.data_key(entry)
+        else:
+            unchanged = spec.get('generated_key') == self.figure_key(spec)
+        unit = ds.wl_unit
+        if unchanged:
+            return dict(params, wl_unit=unit), ''
+        if any(step['step'] == 'to_energy' and step.get('enabled', True)
+               for step in self.recipe(entry).entries):
+            raise ValueError('旧任务缺少光谱单位，请按当前单位重新选择窗口并重新加入出图')
+        if 'center' in params:
+            windows = [(params['center'], params['half_width'])]
+        elif 'wavelengths' in params:
+            windows = [(w, params.get('half_width', 2.)) for w in params['wavelengths']]
+        else:
+            windows = [(params['norm_at'], 0.)]
+        detail = '、'.join(self.window_description(ds, c, h) for c, h in windows)
+        return dict(params, wl_unit=unit), f'旧任务未记录单位，按 {unit} 解释：{detail}，请核对'
+
+    @staticmethod
+    def window_description(ds, center, half):
+        count = int(window_mask(ds, center, half).sum()) or 1
+        return f'{center:.8g} ± {half:.6g} {ds.wl_unit}（{count} 列）'
+
     @classmethod
     def fit_settings_for(cls, ds, settings):
         c, h = cls.spectral_window(ds, settings['center'], settings['half_width'], settings.get('wl_unit'))
@@ -643,12 +676,21 @@ class Session(QObject):
         tu = o.get('time_unit') or None
         name = _safe(f'{self.name_of(entry)}_{spec["what"]}_{spec["id"]}')
         notes = []
+        legacy = not p.get('wl_unit') and (spec['what'] in ('fit', 'kinetics') or
+                  (spec['what'] == 'spectra' and p.get('normalize') == 'point'))
+        if spec['what'] in ('fit', 'kinetics', 'spectra'):
+            skip = ('svd_denoise',) if spec['what'] == 'fit' and p.get('skip_svd', True) else ()
+            ds = self.processed(entry=entry, skip=skip)
+        if legacy:
+            # Hash the unmodified task. Keep the candidate unit local until all CSV writes succeed.
+            p, notice = self.legacy_spectral_params(entry, ds, p, spec=spec)
+            if notice:
+                notes.append(notice)
         if spec['what'] == 'map':
             ds = self.processed(entry=entry)
             job, stats = export.ta_map(ds, csv_dir, name, zlim=o.get('zlim'), time_unit=tu)
             export.full_map(ds, Path(csv_dir) / f'{name}_全部数据.csv', time_unit=tu)
         elif spec['what'] == 'kinetics':
-            ds = self.processed(entry=entry)
             windows = [self.spectral_window(ds, w, p.get('half_width', 2.), p.get('wl_unit'))
                        for w in p['wavelengths']]
             centers, widths = zip(*windows)
@@ -656,7 +698,6 @@ class Session(QObject):
                                                half_widths=widths, preset=p.get('preset'), time_unit=tu,
                                                normalize=p.get('normalize', 'none'), norm_at=p.get('norm_at'))
         elif spec['what'] == 'spectra':
-            ds = self.processed(entry=entry)
             if p.get('normalize') == 'point':
                 at, _ = self.spectral_window(ds, p['norm_at'], 0., p.get('wl_unit'))
                 p = dict(p, norm_at=at)
@@ -664,10 +705,9 @@ class Session(QObject):
                                         rel_width=p.get('rel_width', 0.05), normalize=p.get('normalize', 'none'),
                                         norm_at=p.get('norm_at'))
         elif spec['what'] == 'fit':
-            ds = self.processed(skip=('svd_denoise',) if p.get('skip_svd', True) else (), entry=entry)
             p = self.fit_settings_for(ds, p)
-            count = int(window_mask(ds, p['center'], p['half_width']).sum()) or 1
-            notes.append(f"窗口 {p['center']:.8g} ± {p['half_width']:.6g} {ds.wl_unit}（{count} 列）")
+            if not notes:
+                notes.append('窗口 ' + self.window_description(ds, p['center'], p['half_width']))
             result = self.run_fit(ds, p)
             f, tu_ = export.time_unit_for(ds, tu)
             export.fit_data(result, Path(csv_dir) / f'{name}_拟合数据.csv', f, tu_)
@@ -688,6 +728,12 @@ class Session(QObject):
         line = export.describe_stats(stats)
         spec['note'] = '；'.join(([line] if line else []) + notes)
         job.options.update(width_mm=o.get('width_mm', 60), height_mm=o.get('height_mm', 50))
+        if legacy:
+            spec['params']['wl_unit'] = p['wl_unit']
+            if not notice:
+                # A metadata-only upgrade should not invalidate an up-to-date plot.
+                spec['generated_key'] = self.figure_key(spec)
+            self.dirty = True
         return job
 
     def figures_out_dir(self) -> Path:
