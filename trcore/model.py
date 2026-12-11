@@ -7,6 +7,13 @@ a Dataset and returns a new one, and every view, fit and export reads a Dataset.
 data[r, i, j] is round r at delay t[i] and wavelength wl[j]. NaN marks a point that is missing or excluded
 (saturated, masked, outside a chirp-shifted grid). A round that is switched off stays in `data` with
 round_used[r] False, so switching it back on needs no re-import.
+
+Per-round bookkeeping that steps carry along with the data (in aux, cut and reordered with it):
+  frame_counts[r, i]   frames averaged into round r at delay i (Kerr files); with meta['round_weighting'] =
+                       'frames' the rounds are pooled by frame (Kerr Studio's rule) instead of weighted equally
+  frame_baseline[r, i] each point's mean frame baseline (raw counts)
+  saturated[r, i, j]   a frame of that point had pixel j at full scale; with meta['saturation'] = 'window' a
+                       kinetics window drops the whole point of that round when any of its pixels is saturated
 """
 from __future__ import annotations
 
@@ -14,6 +21,8 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 KINDS = ('TA', 'TRPL')
+AUX_ROUND_T = ('frame_baseline', 'frame_counts')     # (nr, nt)
+AUX_ROUND_T_WL = ('saturated',)                        # (nr, nt, nw)
 
 
 @dataclass(frozen=True)
@@ -72,24 +81,25 @@ class Dataset:
         return [int(r) for r in np.flatnonzero(self.round_used)]
 
     @property
+    def round_weights(self) -> np.ndarray | None:
+        """(nr, nt) weights for pooling rounds: the frame counts when meta['round_weighting'] is 'frames'
+        (Kerr Studio's rule: every kept frame counts once), else None (rounds weighted equally)."""
+        if self.meta.get('round_weighting') != 'frames' or 'frame_counts' not in self.aux:
+            return None
+        w = np.asarray(self.aux['frame_counts'], float)
+        return w if w.shape == self.data.shape[:2] else None
+
+    @property
     def z(self) -> np.ndarray:
-        """Mean over the rounds in use, ignoring NaN; NaN where no round has a value."""
-        chosen = self.data[self.round_used]
-        if not len(chosen):
-            return np.full(self.data.shape[1:], np.nan)
-        with np.errstate(invalid='ignore'), _quiet():
-            return np.nanmean(chosen, axis=0)
+        """Mean over the rounds in use, ignoring NaN (frame-weighted when round_weights is set); NaN where no
+        round has a value."""
+        w = self.round_weights
+        return mean_rounds(self.data[self.round_used], None if w is None else w[self.round_used])
 
     @property
     def sigma(self) -> np.ndarray | None:
-        """Standard error of the mean between rounds; None with fewer than two rounds in use."""
-        chosen = self.data[self.round_used]
-        if len(chosen) < 2:
-            return None
-        n = np.sum(np.isfinite(chosen), axis=0)
-        with np.errstate(invalid='ignore', divide='ignore'), _quiet():
-            sd = np.nanstd(chosen, axis=0, ddof=1)
-            return np.where(n >= 2, sd / np.sqrt(np.maximum(n, 1)), np.nan)
+        """Standard error of the mean between rounds (rounds weighted equally); None with fewer than two rounds."""
+        return se_rounds(self.data[self.round_used])
 
     @property
     def t_shift(self) -> np.ndarray:
@@ -103,18 +113,31 @@ class Dataset:
         return bool(np.any(self.t_shift != 0))
 
     def aligned(self) -> 'Dataset':
-        """Resampled onto the common delay axis so every column shares physical time (linear interpolation;
-        NaN where a column was not measured). For maps, spectra and exports only: fits read the measured grid."""
+        """Resampled onto the common delay axis so every column shares physical time (linear interpolation
+        between neighbouring measured points). A resampled point is NaN unless both measured points around it are
+        finite, so a missing, masked or saturated point is never bridged. For maps, spectra and exports only:
+        fits read the measured grid."""
         if not self.has_shift:
             return self
         shift = self.t_shift
         data = np.full_like(self.data, np.nan)
-        for r in range(self.n_rounds):
-            for j in range(len(self.wl)):
+        sat = self.aux.get('saturated')
+        new_sat = None if sat is None else np.zeros(np.shape(sat), bool)
+        for j in range(len(self.wl)):
+            x = self.t + shift[j]
+            inside = (x >= self.t[0]) & (x <= self.t[-1])
+            for r in range(self.n_rounds):
                 col = self.data[r, :, j]; ok = np.isfinite(col)
-                if ok.sum() >= 2:
-                    data[r, :, j] = np.interp(self.t + shift[j], self.t[ok], col[ok], left=np.nan, right=np.nan)
+                if ok.sum() < 2:
+                    continue
+                valid = np.interp(x, self.t, ok.astype(float)) > 1 - 1e-9
+                values = np.interp(x, self.t[ok], col[ok])
+                data[r, :, j] = np.where(valid & inside, values, np.nan)
+                if new_sat is not None:
+                    new_sat[r, :, j] = np.interp(x, self.t, np.asarray(sat[r, :, j], float)) > 0
         aux = {k: v for k, v in self.aux.items() if k != 't_shift'}
+        if new_sat is not None:
+            aux['saturated'] = new_sat
         return self.with_('Resampled onto the chirp-corrected delay axis (for display/export)', data=data, aux=aux)
 
     def with_(self, note: str | None = None, **changes) -> 'Dataset':
@@ -140,6 +163,33 @@ class _quiet:
 
     def __exit__(self, *exc):
         self._w.__exit__(*exc)
+
+
+def mean_rounds(values: np.ndarray, weights: np.ndarray | None = None) -> np.ndarray:
+    """Mean over axis 0 (rounds), ignoring NaN. weights (nr, nt) pool the rounds by them (e.g. frame counts)."""
+    values = np.asarray(values, float)
+    if not len(values):
+        return np.full(values.shape[1:], np.nan)
+    if weights is None:
+        with np.errstate(invalid='ignore'), _quiet():
+            return np.nanmean(values, axis=0)
+    w = np.asarray(weights, float).reshape(weights.shape + (1,) * (values.ndim - 2))
+    ok = np.isfinite(values)
+    w = np.where(ok, np.broadcast_to(w, values.shape), 0.0)
+    total = w.sum(axis=0)
+    with np.errstate(invalid='ignore', divide='ignore'):
+        return np.where(total > 0, (np.where(ok, values, 0.0) * w).sum(axis=0) / np.where(total > 0, total, 1), np.nan)
+
+
+def se_rounds(values: np.ndarray) -> np.ndarray | None:
+    """Between-round standard error of the mean over axis 0; None with fewer than two rounds."""
+    values = np.asarray(values, float)
+    if len(values) < 2:
+        return None
+    n = np.sum(np.isfinite(values), axis=0)
+    with np.errstate(invalid='ignore', divide='ignore'), _quiet():
+        sd = np.nanstd(values, axis=0, ddof=1)
+        return np.where(n >= 2, sd / np.sqrt(np.maximum(n, 1)), np.nan)
 
 
 def nearest(axis: np.ndarray, value: float) -> int:

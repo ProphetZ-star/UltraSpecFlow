@@ -257,7 +257,12 @@ SOURCE_CHOICES = [('auto', '自动：有记录的背景谱就用它，否则用�
 # step → [(param, label, kind, extra)]; kinds: float, float?, int, choice, ranges, floats, rounds, file, str
 PARAM_UI = {
     'subtract_recorded_background': [('source', '背景来源', 'choice', SOURCE_CHOICES)],
-    'apply_response': [('file', '响应文件（空 = 用数据自带的 R(λ)）', 'file', '两列文件 (*.csv *.txt *.dat);;所有文件 (*)')],
+    'apply_response': [('file', '响应文件（空 = 用数据自带的 R(λ)）', 'file', '两列文件 (*.csv *.txt *.dat);;所有文件 (*)'),
+                       ('min_fraction', '低于峰值的此比例视为无响应（Kerr Studio 用 0.05）', 'float', None)],
+    'round_average': [('weighting', '多轮合并', 'choice', [('frames', '按帧（Kerr Studio：每个有效帧算一次）'),
+                                                       ('rounds', '按轮等权（每轮平均值算一次）')]),
+                      ('saturation', '饱和点', 'choice', [('window', '窗口内有饱和像素就去掉该轮该点（Kerr Studio）'),
+                                                       ('pixel', '只去掉饱和的像素')])],
     'select_rounds': [('rounds', '使用的轮次（空 = 全部；如 1, 2, 4）', 'rounds', None),
                       ('min_correlation', '自动剔除阈值 r（空 = 不自动剔除）', 'float?', None)],
     'despike': [('size', '中位数窗口（点）', 'int', (3, 51)), ('threshold', '阈值（倍稳健标准差）', 'float', None)],
@@ -273,7 +278,8 @@ PARAM_UI = {
     'bin_wavelength': [('factor', '每箱合并的列数', 'int', (1, 64))],
     'svd_denoise': [('k', '保留的分量数 k', 'int', (1, 50))],
     'scale': [('factor', '乘以', 'float', None), ('unit', '新单位', 'str', None)],
-    'to_energy': [],
+    'to_energy': [('jacobian', '数值', 'choice', [(False, '不变（每通道计数、ΔA 等）'),
+                                                 (True, '乘 λ²/hc（数据是每 nm 的谱密度时）')])],
 }
 
 STEP_HINTS = {
@@ -290,7 +296,8 @@ STEP_HINTS = {
     'bin_wavelength': '相邻几列取平均，提高信噪比',
     'svd_denoise': '只保留前 k 个奇异分量；仅用于看图，拟合默认跳过这一步',
     'scale': '乘一个系数并改单位（如 OD → mOD）',
-    'to_energy': '波长换成光子能量；TRPL 乘 λ²/hc 保持光谱密度',
+    'to_energy': '波长换成光子能量；只有数据是每 nm 的谱密度时才乘 λ²/hc，单位随之改为每 eV',
+    'round_average': '多轮怎样合并、饱和点怎样去掉；Kerr 数据默认与 Kerr Studio 相同（按帧、按窗口）',
 }
 
 
@@ -327,7 +334,8 @@ class ParamForm(QWidget):
                 w = QLineEdit(self._text(kind, v)); w.textChanged.connect(self.edited)
             note = ''
             if template is not None and name in template and template.get(name) != v:
-                note = '模板：' + (self._text(kind, template.get(name)) or '空')
+                tv = template.get(name)
+                note = '模板：' + ((dict(extra).get(tv, str(tv)) if kind == 'choice' else self._text(kind, tv)) or '空')
             self.inputs[name] = (kind, w)
             self.lay.addWidget(field(title, w, note))
 

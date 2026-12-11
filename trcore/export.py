@@ -5,9 +5,13 @@ TR Studio implements no figure styling. It writes each figure's data exactly as 
 plot_batch.batch() in the Python that runs the Origin MCP server. Publication figures need Origin; without it
 the CSV files and jobs.json are still written and can be drawn later.
 
-NatureStyle's read_csv parses every cell as a number, so no file here contains empty or NaN cells: columns that
-are NaN everywhere are left out, and rows with a NaN in a kept column are left out (the count is returned).
-Exports are taken from the chirp-aligned view (resampled), like the maps on screen; fits never are.
+Two kinds of output. Figure tables are what a NatureStyle preset can read: its read_csv parses every cell as a
+number, so they hold no empty or NaN cells. Columns that are NaN everywhere are left out; in a map, a delay row
+with a few isolated gaps (≤ 5 % of its columns) has them filled from the neighbouring wavelengths for the
+drawing, and a row with more is left out. Every writer returns what it filled or dropped, and the interface shows
+it. Data tables (full_map, fit_data) keep every point, with empty cells where there is no value: they are the
+record, not a drawing input. Exports are taken from the chirp-aligned view (resampled), like the maps on screen;
+fits never are.
 
 recommended_preset() maps what is being drawn and the data kind to a preset (TA kinetics → kinetics_fit or
 linlog_kinetics; a TRPL decay fit → decay_residuals; maps → ta_map with a diverging scale for TA and a
@@ -26,7 +30,7 @@ from pathlib import Path
 import numpy as np
 
 from .model import Dataset
-from .slices import kinetics, spectrum
+from .slices import kinetics, spectrum, normalize as _normalize
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_NATURESTYLE = HERE.parent.parent / 'NatureStyle'
@@ -108,6 +112,44 @@ def _finite_rows(table: np.ndarray) -> tuple[np.ndarray, int]:
     return table[ok], int((~ok).sum())
 
 
+def _fill_sparse_rows(z: np.ndarray, x: np.ndarray, max_fraction: float = 0.05) -> tuple[np.ndarray, int]:
+    """For drawing only: in rows with at most max_fraction missing points, fill them by linear interpolation along
+    x (nearest value at the edges). Returns the filled copy and the number of points filled."""
+    z = z.copy(); filled = 0
+    for i, row in enumerate(z):
+        bad = ~np.isfinite(row)
+        if bad.any() and bad.sum() <= max_fraction * len(row) and (~bad).sum() >= 2:
+            z[i, bad] = np.interp(x[bad], x[~bad], row[~bad]); filled += int(bad.sum())
+    return z, filled
+
+
+def _write_sparse(path: Path, header: list[str], table: np.ndarray) -> Path:
+    """Like _write, with empty cells for NaN (data tables, not figure input)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, 'w', newline='', encoding='utf-8') as f:
+        w = csv.writer(f)
+        w.writerow(header)
+        for row in table:
+            w.writerow(['' if not np.isfinite(v) else f'{v:.7g}' for v in row])
+    return path
+
+
+def full_map(ds: Dataset, path, time_unit: str | None = None) -> Path:
+    """Every delay and column of the (chirp-aligned) map, empty cells where there is no value."""
+    ds = ds.aligned()
+    f, tu = time_unit_for(ds, time_unit)
+    return _write_sparse(Path(path), [f'Delay ({tu}) \\ {ds.wl_unit}'] + [_num(w) for w in ds.wl],
+                         np.column_stack([ds.t / f, ds.z]))
+
+
+def fit_data(result, path, time_unit_factor: float = 1.0, time_unit: str = 'ps') -> Path:
+    """A single-trace fit as data: time, observed, between-round σ, fitted, residual (the points fitted)."""
+    sig = result.sigma if result.sigma is not None else np.full(len(result.t), np.nan)
+    return _write_sparse(Path(path), [f'Time ({time_unit})', 'Observed', 'Sigma', 'Fit', 'Residual'],
+                         np.column_stack([result.t / time_unit_factor, result.y, sig, result.predicted,
+                                          result.residuals]))
+
+
 # ---- writers ----------------------------------------------------------------------------------------------
 
 def ta_map(ds: Dataset, out_dir, name: str | None = None, t_min: float = 0.1, zlim=None,
@@ -119,7 +161,8 @@ def ta_map(ds: Dataset, out_dir, name: str | None = None, t_min: float = 0.1, zl
     f, tu = time_unit_for(ds, time_unit)
     z = ds.z
     cols = np.isfinite(z).any(axis=0)
-    table = np.column_stack([ds.t / f, z[:, cols]])
+    zf, filled = _fill_sparse_rows(z[:, cols], ds.wl[cols])
+    table = np.column_stack([ds.t / f, zf])
     table, dropped = _finite_rows(table)
     titles = axis_titles(ds, tu)
     path = _write(Path(out_dir) / f'{name}.csv', [f'Delay ({tu})'] + [_num(w) for w in ds.wl[cols]], table)
@@ -128,26 +171,38 @@ def ta_map(ds: Dataset, out_dir, name: str | None = None, t_min: float = 0.1, zl
     if zlim is not None:
         opts['zlim'] = zlim
     return (FigureJob('ta_map', [path], opts, name, '二维图', ds.name),
-            dict(rows_dropped=dropped, columns_dropped=int((~cols).sum())))
+            dict(rows_dropped=dropped, columns_dropped=int((~cols).sum()), points_filled=filled))
+
+
+def _norm_mode(normalize) -> str:
+    if normalize is True:
+        return 'peak'
+    return normalize or 'none'
 
 
 def spectra(ds: Dataset, delays, out_dir, name: str | None = None, rel_width: float = 0.05,
-            normalize: bool = False) -> tuple[FigureJob, dict]:
-    """Spectra at delays (preset spectra_lines): one file per delay, named by the delay (the curve label)."""
+            normalize='none', norm_at: float | None = None) -> tuple[FigureJob, dict]:
+    """Spectra at delays (preset spectra_lines): one file per delay, named by the delay (the curve label).
+    normalize: 'none', 'peak', 'point' (at norm_at on the spectral axis) or 'area', done here exactly as on
+    screen (slices.normalize: signed, by magnitude); the preset does not normalize again."""
     name = name or f'{ds.name}_spectra'
     folder = Path(out_dir) / name
     files, dropped = [], 0
     titles = axis_titles(ds)
+    mode = _norm_mode(normalize)
     for d in delays:
         s = spectrum(ds, d, rel_width)
-        table, n = _finite_rows(np.column_stack([ds.wl, s['y']])); dropped += n
+        y = _normalize(ds.wl, s['y'], mode, norm_at)[0]
+        table, n = _finite_rows(np.column_stack([ds.wl, y])); dropped += n
         files.append(_write(folder / f'{_num(d)} {ds.t_unit}.csv', [titles['wl'], titles['signal']], table))
-    opts = dict(xtitle=titles['wl'], ytitle=titles['signal'], normalize=normalize)
-    return FigureJob('spectra_lines', files, opts, name, '光谱叠加', ds.name), dict(rows_dropped=dropped)
+    ytitle = titles['signal'] if mode == 'none' else f'Norm. {titles["signal"].split(" (")[0]}'
+    opts = dict(xtitle=titles['wl'], ytitle=ytitle, normalize=False)
+    return FigureJob('spectra_lines', files, opts, name, '光谱叠加', ds.name), dict(rows_dropped=dropped, normalize=mode)
 
 
 def kinetics_table(ds: Dataset, wavelengths, out_dir, name: str | None = None, half_width: float = 2.0,
-                   preset: str | None = None, time_unit: str | None = None, **preset_options) -> tuple[FigureJob, dict]:
+                   preset: str | None = None, time_unit: str | None = None, normalize='none',
+                   norm_at: float | None = None, **preset_options) -> tuple[FigureJob, dict]:
     """Kinetics at wavelengths in one file (presets kinetics_fit / linlog_kinetics): 'Delay (ps)', '615 nm', …
     preset None: linlog_kinetics. In ns, linlog_kinetics keeps its −1…2 ps linear segment (converted)."""
     name = name or f'{ds.name}_kinetics'
@@ -155,15 +210,17 @@ def kinetics_table(ds: Dataset, wavelengths, out_dir, name: str | None = None, h
     ds = ds.aligned()                       # one shared time column for all traces
     f, tu = time_unit_for(ds, time_unit)
     titles = axis_titles(ds, tu)
-    traces = [kinetics(ds, w, half_width)['y'] for w in wavelengths]
+    mode = _norm_mode(normalize)
+    traces = [_normalize(ds.t, kinetics(ds, w, half_width)['y'], mode, norm_at)[0] for w in wavelengths]
     table, dropped = _finite_rows(np.column_stack([ds.t / f] + traces))
     header = [f'Delay ({tu})'] + [f'{_num(w)} {ds.wl_unit}' for w in wavelengths]
     path = _write(Path(out_dir) / f'{name}.csv', header, table)
-    opts = dict(xtitle=titles['t'], ytitle=titles['signal'])
+    opts = dict(xtitle=titles['t'],
+                ytitle=titles['signal'] if mode == 'none' else f'Norm. {titles["signal"].split(" (")[0]}')
     if preset == 'linlog_kinetics' and f != 1:
         opts.update(split=2.0 / f, t_lo=-1.0 / f)
     opts.update(preset_options)
-    return FigureJob(preset, [path], opts, name, '动力学', ds.name), dict(rows_dropped=dropped)
+    return FigureJob(preset, [path], opts, name, '动力学', ds.name), dict(rows_dropped=dropped, normalize=mode)
 
 
 def _tau_label(tau: float, unit: str) -> str:
@@ -205,10 +262,23 @@ def decay_trace(result, ds: Dataset, out_dir, name: str | None = None, irf=None,
         sig = max(result.values.get('fwhm', 0.0), 1e-9) / 2.354820045
         g = np.exp(-(t - result.values['t0']) ** 2 / (2 * sig ** 2))
     g = g / max(np.nanmax(g), 1e-300) * peak
-    table, dropped = _finite_rows(np.column_stack([t / f, y, g]))
-    path = _write(Path(out_dir) / f'{name}.csv', [f'Time ({tu})', 'Decay', 'IRF'], table)
+    table, dropped = _finite_rows(np.column_stack([t / f, y, g, result.predicted, result.residuals]))
+    # the preset reads the first three columns and fits again in Origin; Fit and Residual are TR Studio's fit
+    path = _write(Path(out_dir) / f'{name}.csv', [f'Time ({tu})', 'Decay', 'IRF', 'Fit', 'Residual'], table)
     opts = dict(time_unit=tu, ytitle=axis_titles(ds)['signal'], tail_from_peak=3 * result.values.get('fwhm', 0.1) / f)
     return FigureJob('decay_residuals', [path], opts, name, '衰减 + 残差', ds.name), dict(rows_dropped=dropped)
+
+
+def describe_stats(stats: dict) -> str:
+    """One line for the interface: what a figure table left out or filled."""
+    parts = []
+    if stats.get('rows_dropped'):
+        parts.append(f'删去 {stats["rows_dropped"]} 行（含缺失值）')
+    if stats.get('columns_dropped'):
+        parts.append(f'删去 {stats["columns_dropped"]} 列（全为空）')
+    if stats.get('points_filled'):
+        parts.append(f'补齐 {stats["points_filled"]} 个孤立缺失点（仅用于绘图）')
+    return '；'.join(parts)
 
 
 def fit_table(result, path) -> Path:

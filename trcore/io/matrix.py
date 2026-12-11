@@ -8,7 +8,10 @@ Orientation 'auto' decides which axis is time:
   - a top-left label naming time/delay means rows are delays; one naming wavelength/energy means columns are;
   - otherwise header cells with a time unit (ps, fs, ns) mean columns are delays;
   - otherwise rows are delays (the usual TA export, and the NatureStyle / SimData ta format).
-Times are converted to ps from fs / ns / µs when the unit is written in the label or header.
+Units. Times are converted to ps from fs / ns / µs, cell by cell when the header cells carry units
+('0.5ns, 1ps, 2ps' → 500, 1, 2 ps); a header where some delay cells have a unit and others not is refused.
+The spectral axis is nm unless the label or header says eV or cm⁻¹. Both can be set explicitly (t_unit,
+wl_unit), and the import page shows what was detected.
 """
 from __future__ import annotations
 
@@ -35,9 +38,23 @@ def _number(cell: str) -> float | None:
     return float(m.group()) if m else None
 
 
+_UNIT = r'(?<![A-Za-z])({})(?![A-Za-z])'
+
+
 def _time_scale(text: str) -> float | None:
-    m = re.search(r'\b(fs|ps|ns|us|µs|μs)\b', text)
+    m = re.search(_UNIT.format('fs|ps|ns|us|µs|μs'), text)
     return TIME_UNITS[m.group(1)] if m else None
+
+
+def _spectral_unit(text: str) -> str | None:
+    low = text.lower()
+    if re.search(_UNIT.format('ev'), low) or 'energy' in low:
+        return 'eV'
+    if re.search(r'cm\s*(?:-1|⁻¹|\^-1)', low) or 'wavenumber' in low:
+        return 'cm⁻¹'
+    if re.search(_UNIT.format('nm'), low) or 'wavelength' in low:
+        return 'nm'
+    return None
 
 
 def read_columns(path, x_col: int = 0, y_col: int = 1):
@@ -59,8 +76,32 @@ def read_columns(path, x_col: int = 0, y_col: int = 1):
     return x[order], y[order]
 
 
+def _number_or_none(cell: str):
+    try:
+        return float(cell.replace('−', '-'))
+    except ValueError:
+        return None
+
+
+def read_irf(path, unit: str = 'auto'):
+    """A measured IRF (time, counts) with its times in ps. unit 'auto' reads the unit from the header ('Time (fs)');
+    a file without one is refused rather than guessed, so 200 fs never enters a fit as 200 ps."""
+    if unit == 'auto':
+        head = ' '.join(ln for ln in Path(path).read_text(encoding='utf-8', errors='replace').splitlines()[:5]
+                        if ln.strip() and _number_or_none(_split(ln.strip())[0]) is None)
+        scale = _time_scale(head)
+        if scale is None:
+            raise ValueError(f'{Path(path).name}: no time unit in the header (e.g. "Time (ps)"); choose the unit')
+    elif unit in TIME_UNITS:
+        scale = TIME_UNITS[unit]
+    else:
+        raise ValueError(f'IRF unit must be auto or one of {", ".join(TIME_UNITS)}')
+    t, y = read_columns(path)
+    return t * scale, y
+
+
 def read_matrix(path, kind: str = 'TA', orientation: str = 'auto', signal: Signal | None = None,
-                name: str | None = None) -> Dataset:
+                name: str | None = None, t_unit: str = 'auto', wl_unit: str = 'auto') -> Dataset:
     path = Path(path)
     lines = [ln.strip() for ln in path.read_text(encoding='utf-8-sig', errors='replace').splitlines()]
     lines = [ln for ln in lines if ln and ln[0] not in '#;%']
@@ -98,15 +139,35 @@ def read_matrix(path, kind: str = 'TA', orientation: str = 'auto', signal: Signa
             orientation = 'columns_are_delays'
         else:
             orientation = 'rows_are_delays'
+    cells_kept = [cells[i] for i in keep_cols]
     if orientation == 'columns_are_delays':
         t, wl, z = col_axis, row_axis, z.T
-        scale = next((s for s in (_time_scale(c) for c in cells) if s), None) or 1.0
+        scales = [_time_scale(c) for c in cells_kept]
+        wl_found = _spectral_unit(label)
     elif orientation == 'rows_are_delays':
         t, wl = row_axis, col_axis
-        scale = _time_scale(label) or 1.0
+        scales = [_time_scale(label)] * len(t)
+        wl_found = _spectral_unit(' '.join(cells_kept[:3])) or _spectral_unit(re.split(r'[/\\]', label)[-1])
     else:
         raise ValueError("orientation must be 'auto', 'rows_are_delays' or 'columns_are_delays'")
-    t = t * scale
+    if t_unit != 'auto':
+        if t_unit not in TIME_UNITS:
+            raise ValueError(f't_unit must be auto or one of {", ".join(TIME_UNITS)}')
+        scales = [TIME_UNITS[t_unit]] * len(t)
+        t_note = f'times in {t_unit} (set)'
+    else:
+        given = [x for x in scales if x is not None]
+        if given and len(given) != len(scales):
+            raise ValueError(f'{path.name}: some delay headers carry a time unit and others not; set the time unit')
+        scales = [x if x is not None else 1.0 for x in scales]
+        t_note = 'times in ps (no unit written: assumed)' if not given else (
+            'times converted to ps per header cell' if len(set(given)) > 1 else
+            f'times ×{given[0]:g} to ps (unit from the header)')
+    t = t * np.asarray(scales, float)
+    unit = wl_unit if wl_unit != 'auto' else (wl_found or 'nm')
+    if unit not in ('nm', 'eV', 'cm⁻¹'):
+        raise ValueError("wl_unit must be auto, nm, eV or cm⁻¹")
+    wl_note = f'spectral axis in {unit}' + (' (assumed)' if wl_unit == 'auto' and not wl_found else '')
     ot, ow = np.argsort(t), np.argsort(wl)
     t, wl, z = t[ot], wl[ow], z[np.ix_(ot, ow)]
     if np.any(np.diff(t) == 0):
@@ -117,7 +178,8 @@ def read_matrix(path, kind: str = 'TA', orientation: str = 'auto', signal: Signa
         signal = Signal(*signal)
     sig = signal or (TA_SIGNAL if kind == 'TA' else TRPL_SIGNAL)
     note = (f'Imported matrix {path.name}: {len(t)} delays × {len(wl)} columns '
-            f'({orientation.replace("_", " ")}; time scale ×{scale:g} to ps)')
-    return Dataset(t=t, wl=wl, data=z[None], kind=kind, signal=sig, t_unit='ps', wl_unit='nm', name=name or path.stem,
-                   meta=dict(source=str(path), source_sha256=sha256(path), importer='matrix', orientation=orientation),
+            f'({orientation.replace("_", " ")}; {t_note}; {wl_note})')
+    return Dataset(t=t, wl=wl, data=z[None], kind=kind, signal=sig, t_unit='ps', wl_unit=unit, name=name or path.stem,
+                   meta=dict(source=str(path), source_sha256=sha256(path), importer='matrix', orientation=orientation,
+                             units_detected=f'{t_note}; {wl_note}'),
                    log=(note,))

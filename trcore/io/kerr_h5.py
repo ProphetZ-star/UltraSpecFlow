@@ -11,8 +11,11 @@ a check without the background is a change of the recipe, not a new import:
                for the steps subtract_recorded_background and apply_response. Both are linear, so doing them
                after averaging gives exactly (raw − B) / R / exposure as before.
   saturation   a pixel at full scale in any frame of a (round, delay) point removes that pixel of that point
-               of that round (Kerr Studio removes the whole point inside its window; per pixel keeps the rest of
-               the spectrum usable).
+               of that round, and aux['saturated'][r, t, px] records it. Kerr Studio removes the whole point of
+               that round from any wavelength window that contains a saturated pixel: the recipe step
+               round_average (saturation='window') does the same for kinetics.
+  frames       aux['frame_counts'][r, t] is the number of frames kept for each point. Kerr Studio pools the
+               rounds by frame; round_average (weighting='frames') does the same, 'rounds' weights them equally.
   unstable     frames taken while the CCD temperature was not stabilized (states 1, 2, 4) are dropped when
                exclude_unstable is on; they are always counted.
   position     frames whose reported stage position is further than position_tolerance_um from the plan are
@@ -127,7 +130,7 @@ def read_kerr(path, subtract_background: bool = False, apply_response: bool = Fa
             if full_scale is not None:
                 hit = raw >= full_scale
                 if hit.any():
-                    rows = np.flatnonzero(hit.any(axis=1))
+                    rows = np.flatnonzero(hit.any(axis=1) & keep[a:b])   # as Kerr Studio: kept frames only
                     for k in rows:
                         saturated[ri[a + k], ti[a + k]] |= hit[k]
             values = raw / exposure
@@ -161,7 +164,7 @@ def read_kerr(path, subtract_background: bool = False, apply_response: bool = Fa
                 off_position_frames=int(off.sum()), position_error_max_um=(float(np.nanmax(error_um)) if np.isfinite(error_um).any() else None),
                 round_ids=[int(r) for r in rounds], **{k: v for k, v in root.items() if v is not None},
                 **{k: v for k, v in settings.items() if v is not None})
-    aux = {'frame_baseline': frame_baseline}
+    aux = {'frame_baseline': frame_baseline, 'frame_counts': counts, 'saturated': saturated}
     if background is not None:
         aux['background'] = background
     if response is not None:

@@ -32,6 +32,11 @@ def step_detail(step: str, p: dict, wl_unit: str = 'nm') -> str:
         return {'auto': '自动选择来源', 'recorded': '记录的背景谱', 'frame_baseline': '帧基线'}.get(p.get('source'), '')
     if step == 'apply_response':
         return '另选文件' if p.get('file') else '数据自带的 R(λ)'
+    if step == 'round_average':
+        return (('按帧' if p.get('weighting', 'frames') == 'frames' else '按轮等权') + ' · 饱和'
+                + ('按窗口' if p.get('saturation', 'window') == 'window' else '按像素'))
+    if step == 'to_energy':
+        return '乘 λ²/hc' if p.get('jacobian') else '数值不变'
     if step == 'chirp':
         c = p.get('coefficients') or [0]
         return f'{len(c) - 1} 阶 · 只记曲线' if any(c) else '未设置'
@@ -268,11 +273,14 @@ class Sidebar(QFrame):
         if not name:
             return
         m = QMenu(self)
-        where = f'模板 {self.s.entry.template}' if self.s.entry.template else '处理链'
-        rm = m.addAction(f'从{where}移除')
+        text, n = self.s.remove_text()
+        rm = m.addAction(text)
         clear = m.addAction('清除这份数据的覆盖') if self.s.overridden(name) else None
         act = m.exec(self.tree.viewport().mapToGlobal(pos))
         if act == rm:
+            if n > 1 and QMessageBox.question(self, '移除步骤', f'{text}？\n只改这份数据请切到“仅此数据”。') \
+                    != QMessageBox.Yes:
+                return
             self.s.remove_step(name)
         elif clear is not None and act == clear:
             self.s.clear_override(name)

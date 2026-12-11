@@ -113,6 +113,16 @@ class ImportPage(Page):
         for key, text in [('auto', '自动'), ('rows_are_delays', '行 = 延时'), ('columns_are_delays', '列 = 延时')]:
             self.orient.addItem(text, key)
         p.add(field('轴方向（矩阵文件）', self.orient))
+        self.t_unit = QComboBox()
+        for key, text in [('auto', '自动'), ('fs', 'fs'), ('ps', 'ps'), ('ns', 'ns')]:
+            self.t_unit.addItem(text, key)
+        self.wl_unit = QComboBox()
+        for key, text in [('auto', '自动'), ('nm', 'nm'), ('eV', 'eV'), ('cm⁻¹', 'cm⁻¹')]:
+            self.wl_unit.addItem(text, key)
+        for w in (self.t_unit, self.wl_unit):
+            w.setToolTip('自动：按表头写的单位；没写时时间按 ps、光谱轴按 nm，预览会写明是不是“假定”的')
+            w.setMinimumContentsLength(4); w.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        p.add(hbox(field('时间单位', self.t_unit), field('光谱轴单位', self.wl_unit)))
         p.add(hr())
         p.add(sec('Kerr 逐帧筛选'))
         self.k_sat = checkbox('剔除饱和像素', True)
@@ -140,7 +150,7 @@ class ImportPage(Page):
         p.end()
         self.go = button('导入', 'primary', self.do_import)
         p.add_foot(self.go)
-        for w in (self.fmt, self.signal, self.orient):
+        for w in (self.fmt, self.signal, self.orient, self.t_unit, self.wl_unit):
             w.currentIndexChanged.connect(self.settings_changed)
         for w in (self.k_sat, self.k_unstable):
             w.toggled.connect(self.settings_changed)
@@ -250,7 +260,12 @@ class ImportPage(Page):
                 opts['position_tolerance_um'] = tol
             return opts
         _, kind, name, unit = SIGNALS[self.signal.currentIndex()]
-        return dict(kind=kind, orientation=self.orient.currentData(), signal=dict(name=name, unit=unit))
+        opts = dict(kind=kind, orientation=self.orient.currentData(), signal=dict(name=name, unit=unit))
+        if self.t_unit.currentData() != 'auto':
+            opts['t_unit'] = self.t_unit.currentData()
+        if self.wl_unit.currentData() != 'auto':
+            opts['wl_unit'] = self.wl_unit.currentData()
+        return opts
 
     def settings_changed(self):
         self._previews.clear()
@@ -282,7 +297,9 @@ class ImportPage(Page):
             self.fill_table()
             return
         self.pv_error.hide()
-        self.pv_summary.setText(ds.summary() + f'\n信号：{ds.signal.label}')
+        units = ds.meta.get('units_detected')
+        self.pv_summary.setText(ds.summary() + f'\n信号：{ds.signal.label}'
+                                + (f'\n单位：{units}（不对就在右侧改）' if units else ''))
         self.pv_log.setText(ds.log[-1] if ds.log else '')
         self.pv_map.set_data(ds.aligned())
 

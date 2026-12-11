@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .model import Dataset, _quiet, nearest
+from .model import Dataset, _quiet, nearest, mean_rounds, se_rounds
 
 
 def _window_cols(ds: Dataset, center: float, half_width: float) -> np.ndarray:
@@ -20,40 +20,43 @@ def _window_cols(ds: Dataset, center: float, half_width: float) -> np.ndarray:
 
 def kinetics(ds: Dataset, center: float, half_width: float = 2.0) -> dict:
     """Mean over the columns within center ± half_width (at least the nearest column). Returns t (physical time:
-    the measured delays minus the window's mean t0(λ)), y (mean of the rounds in use), sigma (between-round
-    standard error, or None) and per-round traces. The chirp spread inside the window is reported, not resampled."""
+    the measured delays minus the window's mean t0(λ)), y (rounds pooled as ds.round_weights says), sigma
+    (between-round standard error, or None) and per-round traces. The chirp spread inside the window is reported
+    (t0_spread), not resampled. With meta['saturation'] = 'window', a round's point is dropped when any pixel in
+    the window was saturated there (Kerr Studio's rule)."""
     cols = _window_cols(ds, center, half_width)
     shift = ds.t_shift[cols]
     with _quiet():
         per_round = np.nanmean(ds.data[:, :, cols], axis=2)          # (nr, nt)
-        used = per_round[ds.round_used]
-        y = np.nanmean(used, axis=0)
-        sigma = None
-        if len(used) >= 2:
-            n = np.sum(np.isfinite(used), axis=0)
-            sigma = np.where(n >= 2, np.nanstd(used, axis=0, ddof=1) / np.sqrt(np.maximum(n, 1)), np.nan)
+    dropped = 0
+    sat = ds.aux.get('saturated')
+    if ds.meta.get('saturation') == 'window' and sat is not None and np.shape(sat) == ds.data.shape:
+        hit = np.asarray(sat)[:, :, cols].any(axis=2)
+        dropped = int((hit & np.isfinite(per_round))[ds.round_used].sum())
+        per_round = np.where(hit, np.nan, per_round)
+    w = ds.round_weights
+    y = mean_rounds(per_round[ds.round_used], None if w is None else w[ds.round_used])
+    sigma = se_rounds(per_round[ds.round_used])
     return dict(t=ds.t - float(shift.mean()), y=y, sigma=sigma, rounds=per_round, round_used=ds.round_used,
                 center=float(ds.wl[cols].mean()), columns=int(cols.sum()), t0_spread=float(np.ptp(shift)),
+                saturated_dropped=dropped, weighting='frames' if w is not None else 'rounds',
                 label=f'{center:g} {ds.wl_unit}')
 
 
 def spectrum(ds: Dataset, delay: float, rel_width: float = 0.05, min_half_width: float = 0.0) -> dict:
-    """Mean over delays within delay ± max(rel_width·|delay|, min_half_width) (at least the nearest delay)."""
+    """Mean over delays within delay ± max(rel_width·|delay|, min_half_width) (at least the nearest delay).
+    sigma: each round's spectrum is averaged over the window first, then the between-round standard error is
+    taken, so an offset shared by a round's delays is not treated as independent noise."""
     ds = ds.aligned()
     half = max(abs(delay) * rel_width, min_half_width)
     rows = np.abs(ds.t - delay) <= half
     if not rows.any():
         rows = np.zeros(len(ds.t), bool); rows[nearest(ds.t, delay)] = True
-    z = ds.z
     with _quiet():
-        y = np.nanmean(z[rows], axis=0)
-    sig = ds.sigma
-    s = None
-    if sig is not None:
-        with _quiet():
-            s = np.sqrt(np.nanmean(sig[rows] ** 2, axis=0) / rows.sum())
-    return dict(wl=ds.wl, y=y, sigma=s, delay=float(ds.t[rows].mean()), rows=int(rows.sum()),
-                label=f'{delay:g} {ds.t_unit}')
+        per_round = np.nanmean(ds.data[:, rows], axis=1)               # (nr, nw)
+        y = np.nanmean(ds.z[rows], axis=0)
+    return dict(wl=ds.wl, y=y, sigma=se_rounds(per_round[ds.round_used]), delay=float(ds.t[rows].mean()),
+                rows=int(rows.sum()), label=f'{delay:g} {ds.t_unit}')
 
 
 def integrate(ds: Dataset, wl_min: float, wl_max: float) -> dict:

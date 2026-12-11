@@ -173,6 +173,10 @@ class FiguresPage(Page):
             detail.append('t = ' + ', '.join(f'{t:.3g}' for t in params.get('delays', [])))
         if f['what'] in ('fit', 'components'):
             detail.append('运行时按保存的设置重新拟合')
+        if params.get('normalize') not in (None, 'none', False):
+            detail.append(f'归一化：{params["normalize"]}')
+        if f.get('note'):
+            detail.append(f['note'])
         if f.get('error'):
             detail.append('上次失败：' + f['error'])
         self.prev_info.setText(' · '.join(detail + ([info] if info else [])))
@@ -227,7 +231,7 @@ class FiguresPage(Page):
         for f in specs:
             try:
                 job = self.s.build_figure(f, csv_dir)
-                jobs.append(job); built.append((f, job, self.s.data_key(self.s.entries[f['entry']])))
+                jobs.append(job); built.append((f, job, self.s.figure_key(f)))
             except Exception as exc:
                 f['status'], f['error'] = 'failed', str(exc)
         return jobs, built

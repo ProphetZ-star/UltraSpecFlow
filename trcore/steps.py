@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 from scipy.ndimage import median_filter
 
-from .model import Dataset, _quiet
+from .model import Dataset, _quiet, AUX_ROUND_T, AUX_ROUND_T_WL
 
 HC_EV_NM = 1239.841984
 
@@ -56,6 +56,23 @@ def step(name, title, stage, kinds=('TA', 'TRPL'), once=True, **defaults):
     return register
 
 
+def _take_aux(ds, ti=None, wi=None) -> dict:
+    """aux cut or reordered with the data: ti selects delays, wi selects or reorders columns."""
+    out = {}
+    for k, v in ds.aux.items():
+        a = np.asarray(v)
+        if k in AUX_ROUND_T:
+            out[k] = a[:, ti] if ti is not None else a
+        elif k in AUX_ROUND_T_WL:
+            b = a[:, ti] if ti is not None else a
+            out[k] = b[:, :, wi] if wi is not None else b
+        elif k != 'irf' and a.ndim == 1 and len(a) == len(ds.wl) and wi is not None:
+            out[k] = a[wi]
+        else:
+            out[k] = v
+    return out
+
+
 def run_rank(name: str) -> tuple:
     """Where a step runs: by stage, then by its place in the stage's fixed order."""
     return STAGES.index(STEPS[name].stage), STEP_ORDER.index(name)
@@ -86,10 +103,12 @@ def subtract_recorded_background(ds, source='auto'):
     return ds.with_(note, data=ds.data - base, meta={**ds.meta, 'background_subtracted': source})
 
 
-@step('apply_response', '强度响应校正 R(λ)', 'calibration', kinds=('TRPL',), file=None)
-def apply_response(ds, file=None):
+@step('apply_response', '强度响应校正 R(λ)', 'calibration', kinds=('TRPL',), file=None, min_fraction=0.05)
+def apply_response(ds, file=None, min_fraction=0.05):
     """Divide by the intensity response R(λ): the one stored in the file, or a two-column file (wavelength in
-    nm, response) given here, interpolated onto the wavelengths. Pixels where R ≤ 0 or undefined become NaN.
+    nm, response) given here, interpolated onto the wavelengths. Pixels where R is undefined or below
+    min_fraction of its maximum become NaN (Kerr Studio's rule for the responses it builds: dividing by a tiny R
+    only amplifies noise).
     The signal unit becomes a.u. Without either, nothing changes (the log says so), so the Kerr template works
     on files without a response too."""
     if file:
@@ -103,11 +122,15 @@ def apply_response(ds, file=None):
             return ds.with_('Intensity response: none stored with the data and no file given; not applied')
         r = np.asarray(ds.aux['response'], float)
         note = 'Divided by the intensity response stored with the data'
-    good = np.isfinite(r) & (r > 0)
+    peak = np.nanmax(r) if np.isfinite(r).any() else np.nan
+    if not peak > 0:
+        raise ValueError('The intensity response is not positive anywhere')
+    good = np.isfinite(r) & (r > float(min_fraction or 0) * peak) & (r > 0)
     data = np.full_like(ds.data, np.nan)
     data[:, :, good] = ds.data[:, :, good] / r[good]
     from .model import Signal
-    return ds.with_(note + f' ({int((~good).sum())} pixel(s) without a response set to NaN)', data=data,
+    return ds.with_(note + f' ({int((~good).sum())} pixel(s) without a response or below {min_fraction:g} of its '
+                           f'peak set to NaN)', data=data,
                     signal=Signal(ds.signal.name, 'a.u.'), aux={**ds.aux, 'response_used': r})
 
 
@@ -142,6 +165,36 @@ def select_rounds(ds, rounds=None, min_correlation=None):
                     + (f'; correlation with median {corr_txt}' if ds.n_rounds > 1 else ''), round_used=used)
 
 
+WEIGHTINGS = ('frames', 'rounds')
+SATURATIONS = ('window', 'pixel')
+
+
+@step('round_average', '轮次合并与饱和规则', 'quality', weighting='frames', saturation='window')
+def round_average(ds, weighting='frames', saturation='window'):
+    """How rounds are pooled and how saturation removes points (both matter only with several rounds or with
+    saturated pixels; the data are not changed here, the rule is recorded and used by every mean and cut):
+      weighting  'frames'  every kept frame counts once (Kerr Studio): a round with 3 frames at a delay weighs
+                           3× one with 1 frame;  'rounds'  each round's mean counts once.
+      saturation 'window'  a kinetics window drops the whole point of a round when any pixel inside it was
+                           saturated (Kerr Studio);  'pixel'  only the saturated pixels are dropped.
+    Spectra and maps always drop saturated pixels only."""
+    if weighting not in WEIGHTINGS or saturation not in SATURATIONS:
+        raise ValueError(f'weighting must be one of {WEIGHTINGS}, saturation one of {SATURATIONS}')
+    notes = []
+    if 'frame_counts' in ds.aux:
+        fc = np.asarray(ds.aux['frame_counts'])
+        notes.append(f'rounds pooled by {"frame" if weighting == "frames" else "round (equal weight)"}; '
+                     f'frames per point {int(fc.min())}–{int(fc.max())}')
+    else:
+        notes.append('no frame counts with this data: rounds weighted equally')
+    if 'saturated' in ds.aux:
+        n = int(np.asarray(ds.aux['saturated']).any(axis=2).sum())
+        notes.append(f'{n} saturated point(s); kinetics drop ' + ('the whole point of the round in a window with a '
+                     'saturated pixel' if saturation == 'window' else 'saturated pixels only'))
+    return ds.with_('Round average: ' + '; '.join(notes),
+                    meta={**ds.meta, 'round_weighting': weighting, 'saturation': saturation})
+
+
 @step('despike', '去尖峰', 'quality', size=5, threshold=6.0)
 def despike(ds, size=5, threshold=6.0):
     """Replace points that stand out from a running median along the spectrum by more than `threshold` robust
@@ -170,23 +223,23 @@ def mask_wavelengths(ds, ranges=((395.0, 405.0),)):
 
 @step('crop', '裁剪', 'region', t_min=None, t_max=None, wl_min=None, wl_max=None)
 def crop(ds, t_min=None, t_max=None, wl_min=None, wl_max=None):
+    """Keep the delays and columns inside the ranges. The time range is in physical time (each column's own
+    t0(λ) taken off), so with a chirp the kept rectangle has points outside the range: those become NaN."""
     wi = np.ones(len(ds.wl), bool)
     phys = ds.t[:, None] - ds.t_shift[None, :]          # physical time of every point
     inside = np.ones(phys.shape, bool)
     if t_min is not None: inside &= phys >= t_min
     if t_max is not None: inside &= phys <= t_max
-    ti = inside.any(axis=1)                               # a row stays if any column is inside the range
     if wl_min is not None: wi &= ds.wl >= wl_min
     if wl_max is not None: wi &= ds.wl <= wl_max
+    ti = inside[:, wi].any(axis=1) if wi.any() else inside.any(axis=1)
     if ti.sum() < 2 or wi.sum() < 1:
         raise ValueError('Crop leaves no data')
-    def cut(k, v):
-        if k == 'frame_baseline':
-            return np.asarray(v)[:, ti]
-        return v[wi] if k != 'irf' and np.ndim(v) == 1 and len(v) == len(ds.wl) else v
-    aux = {k: cut(k, v) for k, v in ds.aux.items()}
-    return ds.with_(f'Cropped to {ti.sum()} delays × {wi.sum()} columns', t=ds.t[ti], wl=ds.wl[wi],
-                    data=ds.data[:, ti][:, :, wi], aux=aux)
+    data = np.where(inside[None], ds.data, np.nan)[:, ti][:, :, wi]
+    outside = int((~inside[ti][:, wi]).sum())
+    return ds.with_(f'Cropped to {ti.sum()} delays × {wi.sum()} columns'
+                    + (f'; {outside} point(s) per round outside the physical time range set to NaN' if outside else ''),
+                    t=ds.t[ti], wl=ds.wl[wi], data=data, aux=_take_aux(ds, ti, wi))
 
 
 # ---- background and time zero -----------------------------------------------------------------------------
@@ -200,8 +253,11 @@ def subtract_pre_t0(ds, t_min=None, t_max=-0.5):
     if t_min is not None:
         sel &= phys >= t_min
     counts = sel.sum(axis=0)
-    if not counts.any():
-        raise ValueError(f'No delays at or before {t_max} {ds.t_unit} to average')
+    if not counts.any():     # a template step on data without negative delays: say so, change nothing
+        return ds.with_(f'Pre-t0 background: no delays at or before {t_max} {ds.t_unit}; NOT subtracted '
+                        f'(set the window or switch the step off for this dataset)',
+                        meta={**ds.meta, 'warnings': list(ds.meta.get('warnings', [])) +
+                              [f'扣除零点前背景未执行：没有 ≤ {t_max:g} {ds.t_unit} 的延时']})
     with _quiet():
         base = np.nanmean(np.where(sel[None], ds.data, np.nan), axis=1, keepdims=True)
     base = np.nan_to_num(base, nan=0.0)
@@ -302,12 +358,24 @@ def bin_wavelength(ds, factor=2):
     n = len(ds.wl) // f
     if n < 1:
         raise ValueError('Binning factor exceeds the number of columns')
+    nr, nt = ds.n_rounds, len(ds.t)
     with _quiet():
-        data = np.nanmean(ds.data[:, :, :n * f].reshape(ds.n_rounds, len(ds.t), n, f), axis=3)
+        data = np.nanmean(ds.data[:, :, :n * f].reshape(nr, nt, n, f), axis=3)
         wl = ds.wl[:n * f].reshape(n, f).mean(axis=1)
-        aux = {k: (np.nanmean(np.asarray(v)[:n * f].reshape(n, f), axis=1) if np.ndim(v) == 1 and len(v) == len(ds.wl) else v)
-               for k, v in ds.aux.items()}
-    return ds.with_(f'Binned {f} columns → {n} columns', wl=wl, data=data, aux=aux)
+        aux = {}
+        for k, v in ds.aux.items():
+            a = np.asarray(v)
+            if k in AUX_ROUND_T_WL:
+                aux[k] = a[:, :, :n * f].reshape(nr, nt, n, f).any(axis=3)
+            elif k not in AUX_ROUND_T and k != 'irf' and a.ndim == 1 and len(a) == len(ds.wl):
+                aux[k] = np.nanmean(a[:n * f].reshape(n, f), axis=1)
+            else:
+                aux[k] = v
+    spread = float(np.ptp(ds.t_shift[:n * f].reshape(n, f), axis=1).max()) if ds.has_shift else 0.0
+    meta = {**ds.meta, 'bin_t0_spread': max(spread, float(ds.meta.get('bin_t0_spread', 0.0)))}
+    return ds.with_(f'Binned {f} columns → {n} columns'
+                    + (f'; t0(λ) varies by up to {spread:.3g} {ds.t_unit} inside a bin (averaged: the onset is '
+                       'broadened by that much)' if spread else ''), wl=wl, data=data, aux=aux, meta=meta)
 
 
 @step('svd_denoise', 'SVD 降噪', 'grid', k=5)
@@ -340,19 +408,28 @@ def scale(ds, factor=1000.0, unit='mOD'):
     return ds.with_(f'Scaled by {factor:g} → {unit}', data=ds.data * float(factor), signal=Signal(ds.signal.name, unit))
 
 
-@step('to_energy', '波长 → 能量', 'grid')
-def to_energy(ds):
+@step('to_energy', '波长 → 能量', 'grid', jacobian=False)
+def to_energy(ds, jacobian=False):
+    """Change the spectral axis from nm to eV. Values are unchanged unless jacobian is on: only a spectral
+    density per nm (e.g. a radiometrically corrected PL spectrum) becomes a density per eV by
+    I(E) = I(λ) λ² / hc, and its unit says so. Counts per pixel, ΔA and other per-channel values are not
+    densities and keep their values."""
     if ds.wl_unit != 'nm':
         raise ValueError('Energy conversion needs a wavelength axis in nm')
     energy = HC_EV_NM / ds.wl
     order = np.argsort(energy)
     data = ds.data[:, :, order]
     note = 'Axis converted to photon energy (eV)'
-    if ds.kind == 'TRPL':   # spectral density: I(E) dE = I(λ) dλ, |dλ/dE| = λ² / hc
+    signal = ds.signal
+    if jacobian:
         data = data * (ds.wl[order] ** 2 / HC_EV_NM)[None, None, :]
-        note += ' with the λ²/hc Jacobian'
-    aux = {k: (np.asarray(v)[order] if np.ndim(v) == 1 and len(v) == len(ds.wl) else v) for k, v in ds.aux.items()}
-    return ds.with_(note, wl=energy[order], wl_unit='eV', data=data, aux=aux)
+        from .model import Signal
+        unit = signal.unit.replace(' nm⁻¹', '').replace('/nm', '')
+        signal = Signal(signal.name, (unit + ' eV⁻¹').strip() if unit not in ('', 'a.u.') else 'a.u.')
+        note += ' with the λ²/hc Jacobian (values are a density per eV)'
+    else:
+        note += '; values unchanged (per channel, not a spectral density)'
+    return ds.with_(note, wl=energy[order], wl_unit='eV', data=data, signal=signal, aux=_take_aux(ds, None, order))
 
 
 # ---- recipe ---------------------------------------------------------------------------------------------------

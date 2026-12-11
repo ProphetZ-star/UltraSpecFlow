@@ -36,6 +36,7 @@ class AnalysisPage(Page):
         self.sub = Segmented([('global', '全局分析'), ('series', '系列汇总 · v2'), ('features', '谱特征 · v2'),
                               ('aniso', '各向异性 · v2')], 'global')
         self.sub.changed.connect(self._sub)
+        self.sub.hide()        # the v2 views appear in the navigation once they exist (review 2026-12-11)
         lay.addWidget(hbox(self.sub, None))
         self.stack = QStackedWidget()
         lay.addWidget(self.stack, 1)
@@ -172,6 +173,11 @@ class AnalysisPage(Page):
                 self.view.setValue('spectra')
             else:
                 self.result = None; self.view.setValue('svd')
+                stored = (e.analysis or {}).get('global')
+                if stored and stored.get('settings'):      # a reopened project: settings back, run again to see it
+                    self.apply_settings(stored['settings'])
+                    taus = ', '.join(fmt(t, 3) for t in stored.get('taus') or [])
+                    self.s.message.emit(f'上次全局分析（{stored.get("when", "")}）：τ = {taus}；点“运行”重新计算')
         self.draw()
 
     def draw(self, *_):
@@ -279,7 +285,7 @@ class AnalysisPage(Page):
 
         def done(result):
             self.go.setEnabled(True)
-            self.s.globals[id(entry)] = (settings, result, key)
+            self.s.record_global(entry, settings, result, key)
             if entry is self.s.entry:
                 self.result, self.result_key = result, key
                 if self.view.value() == 'svd':

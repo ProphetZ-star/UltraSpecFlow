@@ -79,6 +79,10 @@ class TimeAxisItem(pg.AxisItem):
             t_hi = float(self.scale_.inv(maxVal))
         else:
             t_lo, t_hi = 10 ** minVal, 10 ** maxVal
+        decades = np.log10(t_hi / t_lo) if t_hi > t_lo > 0 else 1.0
+        span = maxVal - minVal
+        frac = (float(self.scale_.fwd(t_hi)) - float(self.scale_.fwd(t_lo))) / span if span > 0 else 1.0
+        self._px_decade = size * max(frac, 1e-6) / max(decades, 1e-6)    # pixels per decade, for the labels
         if t_hi > t_lo:
             for d in range(int(np.floor(np.log10(t_lo))), int(np.ceil(np.log10(t_hi))) + 1):
                 for m in range(1, 10):
@@ -91,10 +95,18 @@ class TimeAxisItem(pg.AxisItem):
     def tickStrings(self, values, scale, spacing):
         if self.scale_.mode == 'linear':
             return super().tickStrings(values, scale, spacing)
+        # label 1·10ⁿ always, 2 and 5 when a decade is wide enough, the rest only when very wide (no crowding)
+        px = getattr(self, '_px_decade', 200.0)
+        shown = {1} | ({2, 5} if px >= 110 else set()) | (set(range(3, 10)) if px >= 420 else set())
         out = []
         for v in values:
             t = float(self.scale_.inv(v))
-            out.append(f'{t:g}' if abs(t) < 1e4 else f'{t:.0e}')
+            log_part = self.scale_.mode == 'log' or t > SPLIT + 1e-9
+            m = int(round(t / 10 ** np.floor(np.log10(t)))) if log_part and t > 0 else 1
+            if log_part and m not in shown:
+                out.append('')
+            else:
+                out.append(f'{t:g}' if abs(t) < 1e4 else f'{t:.0e}')
         return out
 
 

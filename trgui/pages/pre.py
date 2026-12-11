@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QSpinBox, QSplitter, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QMessageBox, QLineEdit, QSpinBox, QSplitter, QStackedWidget, QVBoxLayout, QWidget
 
 from trcore.globalfit import svd
 from trcore.slices import spectrum
@@ -161,6 +161,7 @@ class PrePage(Page):
         self.reset_btn.setVisible(follows)
         self.reset_btn.setEnabled(self.s.overridden(self.step))
         self.remove_btn.setEnabled(True)
+        self.remove_btn.setText(self.s.remove_text()[0])
         self.chirp_box.setVisible(self.step == 'chirp')
         self.seg.setVisible(self.step not in ('select_rounds', 'svd_denoise'))
         self.seg.setValue('after' if self.view_after else 'before')
@@ -198,8 +199,17 @@ class PrePage(Page):
     def _generic_view(self):
         ds = self.after if self.view_after else self.before
         view = ds.aligned()
-        self.g_card.setTitle(f'二维图 · {"处理后" if self.view_after else "处理前"} · {view.signal.label}')
-        self.g_map.set_data(view)
+        # Before and after share one colour range when the signal unit is the same, so switching shows what the step
+        # did and not a rescaled colour bar; a step that changes the unit (e.g. R(λ) → a.u.) gets its own range.
+        levels, note = None, ''
+        if self.before.signal.unit == self.after.signal.unit and self.before.kind == self.after.kind:
+            from ..plotting import auto_levels
+            a, b = auto_levels(self.before.aligned().z, ds.kind), auto_levels(self.after.aligned().z, ds.kind)
+            levels, note = (min(a[0], b[0]), max(a[1], b[1])), ' · 前后共用色标'
+        else:
+            note = ' · 单位改变：前后色标各自独立'
+        self.g_card.setTitle(f'二维图 · {"处理后" if self.view_after else "处理前"} · {view.signal.label}{note}')
+        self.g_map.set_data(view, levels=levels)
         wl, t = self.s.cursor
         if t is None or not (view.t.min() <= t <= view.t.max()):
             t = float(view.t[np.argmax(np.nanmax(np.abs(np.nan_to_num(view.z)), axis=1))])
@@ -300,6 +310,10 @@ class PrePage(Page):
         self.s.clear_override(self.step)
 
     def remove(self):
+        text, n = self.s.remove_text()
+        if n > 1 and QMessageBox.question(self.center, '移除步骤', f'{text}？\n其他数据也会失去这一步；只改这份数据请切到“仅此数据”。') \
+                != QMessageBox.Yes:
+            return
         self.s.remove_step(self.step)
 
     def estimate(self):

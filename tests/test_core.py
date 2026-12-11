@@ -145,7 +145,10 @@ def test_bin_and_energy():
     pl = ds.with_(kind='TRPL')
     e = STEPS['to_energy'].func(pl)
     assert e.wl_unit == 'eV' and np.all(np.diff(e.wl) > 0)
-    assert np.isclose(e.data[0, 100, -1], pl.data[0, 100, 0] * pl.wl[0] ** 2 / 1239.841984)
+    assert np.isclose(e.data[0, 100, -1], pl.data[0, 100, 0])          # per channel: values unchanged
+    j = STEPS['to_energy'].func(pl, jacobian=True)
+    assert np.isclose(j.data[0, 100, -1], pl.data[0, 100, 0] * pl.wl[0] ** 2 / 1239.841984)
+    assert 'eV⁻¹' in j.signal.unit or j.signal.unit == 'a.u.'
 
 
 def test_round_correlation_flags_bad_round():

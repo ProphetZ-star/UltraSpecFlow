@@ -17,6 +17,7 @@ from ..plotting import CurvePlot
 from ..widgets import (Card, Segmented, button, checkbox, field, fmt, hbox, hr, label, parse_float, sec)
 from .base import Page, Switch
 
+FIX_COL = 5
 PARAM_TITLES = {'t0': 't₀', 'fwhm': 'IRF FWHM', 'offset': '偏置', 'beta': 'β', 'k': 'k（双分子）'}
 
 
@@ -41,13 +42,11 @@ class FitPage(Page):
         self.curve_card.add(self.resid, 1)
         content.addWidget(self.curve_card)
 
-        self.table_card = Card('参数 · 改“初值”并勾“固定”可把参数固定在该值')
+        self.table_card = Card('参数 · 填“初值”作为起点；勾“固定”则保持该值不拟合')
         self.table_card.add_head(button('导出参数表…', 'small', self.export_table))
-        self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(['参数', '初值 / 拟合值', '± 局部', '± 轮间', '固定'])
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(['参数', '初值（输入）', '拟合值', '± 局部', '± 轮间', '固定'])
         self.table.verticalHeader().hide()
-        self.table.itemChanged.connect(self._typed)
-        self._filling = False
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(QHeaderView.Stretch)
         self.table_card.add(self.table)
@@ -92,7 +91,11 @@ class FitPage(Page):
         self.fwhm = QLineEdit('0.1'); self.fit_fwhm = checkbox('拟合 FWHM')
         self.fwhm_row = p.add(hbox(field('FWHM (ps)', self.fwhm), self.fit_fwhm))
         self.irf_file = QLineEdit(); self.irf_pick = button('选择…', 'small', self._pick_irf)
+        self.irf_unit = QComboBox()
+        for key, text in [('auto', '按表头'), ('fs', 'fs'), ('ps', 'ps'), ('ns', 'ns')]:
+            self.irf_unit.addItem(text, key)
         self.irf_row = p.add(field('实测 IRF 文件（两列：t, y）', hbox(self.irf_file, self.irf_pick)))
+        self.irf_unit_row = p.add(field('IRF 时间单位（表头没写单位时必须选）', self.irf_unit))
         self.t0 = QLineEdit('0'); self.fit_t0 = checkbox('拟合 t₀', True)
         p.add(hbox(field('t₀ (ps)', self.t0), self.fit_t0))
         p.add(hr())
@@ -119,6 +122,7 @@ class FitPage(Page):
     def _irf_changed(self, *_):
         mode = self.irf.value()
         self.fwhm_row.setVisible(mode == 'gaussian'); self.irf_row.setVisible(mode == 'measured')
+        self.irf_unit_row.setVisible(mode == 'measured')
 
     def _pick_irf(self):
         path, _ = QFileDialog.getOpenFileName(self.center, '实测 IRF', '', '两列文件 (*.csv *.txt *.dat);;所有文件 (*)')
@@ -138,7 +142,7 @@ class FitPage(Page):
         elif mode == 'measured':
             if not self.irf_file.text().strip():
                 raise ValueError('选“实测”时要给 IRF 文件')
-            s.update(irf_file=self.irf_file.text().strip())
+            s.update(irf_file=self.irf_file.text().strip(), irf_unit=self.irf_unit.currentData())
         else:
             s.update(fwhm=0.0, fit_fwhm=False)
         lo, hi = parse_float(self.t_lo.text(), True), parse_float(self.t_hi.text(), True)
@@ -148,11 +152,10 @@ class FitPage(Page):
         for r in range(self.table.rowCount()):
             name = self.table.item(r, 0).data(Qt.UserRole)
             text = self.table.item(r, 1).text().strip()
-            typed = bool(self.table.item(r, 1).data(Qt.UserRole))
-            fix = self.table.cellWidget(r, 4).findChild(QCheckBox).isChecked()
+            fix = self.table.cellWidget(r, FIX_COL).findChild(QCheckBox).isChecked()
             if name in ('t0', 'fwhm'):
                 continue          # set by the fields above
-            if text and (typed or fix):     # fitted values shown in the table are not reused as start values
+            if text:
                 try:
                     initial[name] = parse_float(text)
                 except ValueError:
@@ -174,6 +177,7 @@ class FitPage(Page):
         self.t0.setText(fmt(s.get('t0', 0))); self.fit_t0.setChecked(bool(s.get('fit_t0', True)))
         if s.get('irf_file'):
             self.irf.setValue('measured'); self.irf_file.setText(s['irf_file'])
+            self.irf_unit.setCurrentIndex(max(0, self.irf_unit.findData(s.get('irf_unit', 'auto'))))
         elif s.get('fwhm', 0.1) == 0:
             self.irf.setValue('none')
         else:
@@ -184,6 +188,14 @@ class FitPage(Page):
         self.weights.setCurrentIndex(max(0, self.weights.findData(s.get('weights', 'sigma'))))
         self.skip_svd.setChecked(bool(s.get('skip_svd', True)))
         self.n_field.setVisible(self.model.value() == 'exp'); self._irf_changed()
+        self._fill_table(None)
+        initial, fixed = s.get('initial') or {}, set(s.get('fixed') or [])
+        for i in range(self.table.rowCount()):
+            name = self.table.item(i, 0).data(Qt.UserRole)
+            if name in initial and name not in ('t0', 'fwhm'):
+                self.table.item(i, 1).setText(fmt(initial[name], 6))
+            if name not in ('t0', 'fwhm'):
+                self.table.cellWidget(i, FIX_COL).findChild(QCheckBox).setChecked(name in fixed)
 
     # ---- refresh / draw ---------------------------------------------------------------------------------------
     def refresh(self):
@@ -197,22 +209,32 @@ class FitPage(Page):
         if self._entry_seen is not e:
             self._entry_seen = e
             saved = self.s.fits.get(id(e))
+            stored = (e.analysis or {}).get('fit')
             if saved:
                 self.apply_settings(saved[0]); self.result, self.result_key = saved[1], saved[2]
+            elif stored and stored.get('settings'):     # a reopened project: same settings, fitted again
+                self.apply_settings(stored['settings']); self.result = None
+                self._refit = True
             else:
                 self.result = None
                 self.table.setRowCount(0)         # start values of another dataset do not carry over
                 if ds.kind == 'TRPL':
                     self.weights.setCurrentIndex(self.weights.findData('sigma'))
-        center = getattr(self.s, 'fit_center', None)
-        if center is not None:
+        handed = getattr(self.s, 'fit_center', None)        # (λ, half width) from Explore
+        if handed is not None:
+            center, half = handed if isinstance(handed, (tuple, list)) else (handed, None)
             self.center_wl.setText(fmt(center, 5)); self.s.fit_center = None
+            if half:
+                self.half.setText(fmt(half, 4))
         if not self.center_wl.text().strip():
             wl = self.s.pins_wl[0][0] if self.s.pins_wl else (self.s.cursor[0] or float(np.median(ds.wl)))
             self.center_wl.setText(fmt(wl, 5))
         self.fig_btn.setText('加入出图 · ' + ('decay_residuals' if ds.kind == 'TRPL' else 'kinetics_fit'))
         self._fill_table(self.result)
         self.draw()
+        if getattr(self, '_refit', False):
+            self._refit = False
+            self.run()
 
     def draw(self, *_):
         if self.s.entry is None:
@@ -249,12 +271,7 @@ class FitPage(Page):
         s.pop('initial', None); s.pop('fixed', None)
         return (self.s.data_key(self.s.entry), repr(sorted(s.items())))
 
-    def _typed(self, item):
-        if not self._filling and item.column() == 1:
-            item.setData(Qt.UserRole, True)
-
     def _fill_table(self, r):
-        self._filling = True
         model = self.model.value()
         n = self.n.value() if model == 'exp' else 1
         from trcore.fit import _names
@@ -264,44 +281,39 @@ class FitPage(Page):
             it = self.table.item(i, 0)
             if it is not None:
                 old[it.data(Qt.UserRole)] = (self.table.item(i, 1).text(),
-                                             self.table.cellWidget(i, 4).findChild(QCheckBox).isChecked(),
-                                             bool(self.table.item(i, 1).data(Qt.UserRole)))
+                                             self.table.cellWidget(i, FIX_COL).findChild(QCheckBox).isChecked())
         self.table.setRowCount(len(names))
         for i, name in enumerate(names):
             title = PARAM_TITLES.get(name, name.replace('tau', 'τ'))
             unit = ' (ps)' if name.startswith('tau') or name in ('t0', 'fwhm') else ''
             a = QTableWidgetItem(title + unit); a.setData(Qt.UserRole, name); a.setFlags(Qt.ItemIsEnabled)
-            typed = False
-            if r is not None and name in r.values:
-                v = fmt(r.values[name], 5)
-            else:
-                v, _, typed = old.get(name, ('', False, False))
-            b = QTableWidgetItem(v); b.setData(Qt.UserRole, typed)
+            given, was_fixed = old.get(name, ('', False))
+            b = QTableWidgetItem(given)
             if name in ('t0', 'fwhm'):
-                b.setFlags(Qt.ItemIsEnabled); b.setToolTip('在右侧设置')
+                b = QTableWidgetItem('—'); b.setFlags(Qt.ItemIsEnabled); b.setToolTip('在右侧设置')
+            fitted = r.values.get(name) if r is not None else None
+            v = QTableWidgetItem(fmt(fitted, 5) if fitted is not None else '—'); v.setFlags(Qt.ItemIsEnabled)
             se = r.stderr.get(name) if r is not None else None
             rs = (r.round_se or {}).get(name) if r is not None else None
             c = QTableWidgetItem(fmt(se, 3) if se is not None else '—'); c.setFlags(Qt.ItemIsEnabled)
             d = QTableWidgetItem(fmt(rs, 3) if rs is not None else '—'); d.setFlags(Qt.ItemIsEnabled)
-            for it in (a, b, c, d):
-                self.table.setItem(i, [a, b, c, d].index(it), it)
-            box = self.table.cellWidget(i, 4)
+            for col, it in enumerate((a, b, v, c, d)):
+                self.table.setItem(i, col, it)
+            box = self.table.cellWidget(i, FIX_COL)
             if box is None:
                 box = QWidget(); bl = QVBoxLayout(box); bl.setContentsMargins(0, 0, 0, 0); bl.setAlignment(Qt.AlignCenter)
-                bl.addWidget(QCheckBox()); self.table.setCellWidget(i, 4, box)
+                bl.addWidget(QCheckBox()); self.table.setCellWidget(i, FIX_COL, box)
             cb = box.findChild(QCheckBox); cb.setEnabled(True)
-            fixed_now = (name in r.fixed) if r is not None else old.get(name, ('', False, False))[1]
             if name == 't0':
                 cb.setChecked(not self.fit_t0.isChecked()); cb.setEnabled(False)
             elif name == 'fwhm':
                 cb.setChecked(not self.fit_fwhm.isChecked() or self.irf.value() != 'gaussian'); cb.setEnabled(False)
             else:
-                cb.setChecked(bool(fixed_now))
-        self._filling = False
+                cb.setChecked((name in r.fixed) if r is not None else was_fixed)
         if r is not None:
             used = f'，{r.rounds_fitted} 轮单独拟合得轮间误差' if r.rounds_fitted else '（只有一轮：没有轮间误差）'
-            self.stats.setText(f'χ²ᵣ = {fmt(r.chi2_red, 4)} · {len(r.t)} 点 · '
-                               f'{"按 σ 加权" if r.settings.get("weighted") else "未加权"}{used}')
+            what = ('χ²ᵣ（按 σ 加权）' if r.weighted else '残差方差（未加权，单位为信号²，不是拟合优度）')
+            self.stats.setText(f'{what} = {fmt(r.chi2_red, 4)} · {len(r.t)} 点{used}')
             self.warn.setText('\n'.join('⚠ ' + w for w in r.warnings)); self.warn.setVisible(bool(r.warnings))
         else:
             self.stats.setText('还没有拟合。初值留空则自动估计。'); self.warn.hide()
@@ -319,12 +331,13 @@ class FitPage(Page):
 
         def done(result):
             self.go.setEnabled(True)
-            self.s.fits[id(entry)] = (settings, result, key)
+            self.s.record_fit(entry, settings, result, key)
             if entry is self.s.entry:
                 self.result, self.result_key = result, key
                 self._fill_table(result); self.draw()
             taus = ', '.join(f'{fmt(t, 3)}' for t in result.taus())
-            self.s.message.emit(f'拟合完成 · χ²ᵣ {fmt(result.chi2_red, 3)}' + (f' · τ = {taus} ps' if taus else ''))
+            self.s.message.emit(f'拟合完成 · {result.chi2_label} {fmt(result.chi2_red, 3)}'
+                                + (f' · τ = {taus} ps' if taus else ''))
 
         def failed(detail):
             self.go.setEnabled(True)

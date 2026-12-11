@@ -3,7 +3,8 @@
 Models (t0 = time zero, σ = IRF FWHM / 2.3548; every term is zero before t0 and convolved with the IRF):
   exp          Σ A_i exp(−(t−t0)/τ_i), 1–4 components; the convolution is analytic (Kerr Studio's form)
   stretched    A exp(−((t−t0)/τ)^β)
-  bimolecular  A / (1 + k A (t−t0))       second-order recombination; k in 1/(signal · time)
+  bimolecular  A / (1 + k |A| (t−t0))     second-order recombination; the sign of A is the sign of the signal
+                                         (TA can be negative), |A| sets the decay scale; k in 1/(signal · time)
 plus an optional constant offset. The non-exponential models are convolved numerically (trapezoid rule
 over ±6σ). Without an IRF (fwhm 0) the terms start as a step at t0.
 
@@ -18,6 +19,8 @@ physical time (the window's t0(λ) taken off), so there t0 is the remaining comm
 t0(λ) — shown as Δt₀ in the interface — not an absolute time zero shared by all wavelengths.
 
 Uncertainties: the local Jacobian standard error scaled by the reduced χ² (not a confidence interval). With
+weights from the between-round σ the reduced χ² is a goodness of fit (≈1 is good); without weights it is only the
+residual variance in signal units² (FitResult.weighted says which). With
 two or more rounds, fit_rounds() repeats the fit on each round and gives the between-round standard error,
 as Kerr Studio does.
 """
@@ -98,7 +101,7 @@ def _stretched(t, tau, beta):
 
 
 def _bimolecular(t, a, k):
-    return np.where(t >= 0, a / (1 + k * a * np.clip(t, 0, None)), 0.0)
+    return np.where(t >= 0, a / (1 + k * abs(a) * np.clip(t, 0, None)), 0.0)
 
 
 @dataclass
@@ -120,6 +123,15 @@ class FitResult:
     warnings: list = field(default_factory=list)
     round_se: dict | None = None
     rounds_fitted: int = 0
+
+    @property
+    def weighted(self) -> bool:
+        return bool(self.settings.get('weighted'))
+
+    @property
+    def chi2_label(self) -> str:
+        """'χ²ᵣ' when the residuals were weighted by an error estimate, else 'residual variance'."""
+        return 'χ²ᵣ' if self.weighted else '残差方差'
 
     def table(self) -> list[dict]:
         rows = []
@@ -201,6 +213,18 @@ def fit_trace(t, y, sigma=None, model='exp', n=2, fwhm=0.1, fit_fwhm=False, t0=0
     elif model == 'bimolecular':
         guess.update(A1=extreme, k=(np.e - 1) / (abs(extreme) * max(t_e, tmin)) if extreme else 1.0)
         lowb.update(A1=-np.inf, k=0.0); highb.update(A1=np.inf, k=np.inf)
+    if model == 'exp' and n > 1 and initial:
+        # lifetimes the user gave: start the others away from them (two components starting at the same τ stay
+        # together, e.g. τ₁ fixed at 4 ps and τ₂ starting near 4 ps never finds the 1 ps component)
+        given = [float(initial[f'tau{i}']) for i in range(1, n + 1) if f'tau{i}' in initial]
+        free_taus = [i for i in range(1, n + 1) if f'tau{i}' not in initial]
+        if given and free_taus:
+            lo_t, hi_t = max(3 * tmin, t_e / 10), max(min(span / 3, t_e * 10), max(3 * tmin, t_e / 10) * 1.01)
+            cands = [c for c in np.geomspace(lo_t, hi_t, 4 * n) if all(max(c / g, g / c) > 2.5 for g in given)]
+            cands = cands or [min(given) / 4]
+            picks = [cands[int(round(k))] for k in np.linspace(0, len(cands) - 1, len(free_taus))]
+            for i, c in zip(free_taus, picks):
+                guess[f'tau{i}'] = float(c)
     guess.update(initial or {})
     fixed = set(fixed or [])
     if not fit_t0: fixed.add('t0')
@@ -267,9 +291,14 @@ def fit_trace(t, y, sigma=None, model='exp', n=2, fwhm=0.1, fit_fwhm=False, t0=0
     if np.any(res.active_mask != 0):
         at = [free[i] for i in np.flatnonzero(res.active_mask)]
         warnings.append('Parameter(s) at a bound: ' + ', '.join(at) + '; their errors are unreliable')
-    if model == 'exp' and n > 1:   # order components by lifetime
+    held = {f for f in fixed if f[:1] == 'A' or f.startswith('tau')}
+    # Order components by lifetime, unless the user held one fixed: then each component keeps the number the user
+    # gave it, so the fixed flag, the value and its error stay on the same row.
+    if model == 'exp' and n > 1 and not held:
         order = sorted(range(1, n + 1), key=lambda i: values[f'tau{i}'])
         new_v, new_e = dict(values), dict(stderr)
+        renamed = {f'{p}{old}': f'{p}{new}' for new, old in enumerate(order, 1) for p in ('A', 'tau')}
+        fixed = {renamed.get(f, f) for f in fixed}     # a fixed parameter keeps its flag through the reordering
         for new, old in enumerate(order, 1):
             for p in ('A', 'tau'):
                 new_v[f'{p}{new}'] = values[f'{p}{old}']
@@ -307,15 +336,21 @@ def fit_rounds(ds, center, half_width=2.0, **options) -> FitResult:
         result.warnings.append(f'Fitted after {ds.meta["denoised"]} denoising: residuals, χ²ᵣ and the local errors are '
                                'too small; fit the recipe without the SVD step (Recipe.apply(skip=("svd_denoise",)))')
     if k.get('t0_spread', 0) > 0.2 * max(options.get('fwhm', 0.1), 1e-9):
-        result.warnings.append(f'The chirp varies by {k["t0_spread"]:.3g} {ds.t_unit} inside the wavelength window; '
-                               'narrow the window')
+        result.warnings.append(f'The chirp varies by {k["t0_spread"]:.3g} {ds.t_unit} inside the wavelength window '
+                               '(averaged: the onset is broadened); narrow the window')
+    if ds.meta.get('bin_t0_spread', 0) > 0.2 * max(options.get('fwhm', 0.1), 1e-9):
+        result.warnings.append(f'Wavelength binning averaged columns whose t0 differs by up to '
+                               f'{ds.meta["bin_t0_spread"]:.3g} {ds.t_unit}; fit without binning for the onset')
+    if k.get('saturated_dropped'):
+        result.warnings.append(f'{k["saturated_dropped"]} round point(s) dropped: a pixel in the window was saturated')
     used = np.flatnonzero(k['round_used'])
     if len(used) >= 2:
         per = []
         for r in used:
             try:
                 single = fit_trace(k['t'], k['rounds'][r], None,
-                                   **{**options, 'initial': result.values, 'weights': 'none'})
+                                   **{**options, 'initial': result.values, 'weights': 'none',
+                                      'fixed': [f for f in result.fixed if f not in ('t0', 'fwhm')]})
                 per.append(single.values)
             except ValueError:
                 pass
@@ -325,5 +360,6 @@ def fit_rounds(ds, center, half_width=2.0, **options) -> FitResult:
         else:
             result.warnings.append('Too few rounds could be fitted on their own for a between-round error')
         result.rounds_fitted = len(per)
-    result.settings.update(center=k['center'], half_width=half_width, columns=k['columns'])
+    result.settings.update(center=k['center'], half_width=half_width, columns=k['columns'],
+                           t0_spread=k['t0_spread'], weighting=k['weighting'])
     return result

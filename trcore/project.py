@@ -1,7 +1,10 @@
 """Project files (.trsproj, JSON): which raw files, how they were imported and processed, and the figure jobs.
 
 Raw data is never copied: each entry keeps the source path and its SHA-256, and opening a project re-imports
-the file and re-applies the recipe. check() reports sources that moved or changed since they were added.
+the file and re-applies the recipe. A relative source path is relative to the project file, for loading and for
+check() alike; check() reports sources that moved or changed since they were added, and relink() points an entry
+at a moved file. Each entry also keeps the settings and a summary of its last single-trace and global fit
+(`analysis`), so a reopened project shows what was fitted and can redo it.
 The file is plain JSON, written to a temporary file and then renamed over the old one, so an interrupted save
 leaves the previous version intact.
 
@@ -64,6 +67,11 @@ class Entry:
     meta: dict = field(default_factory=dict)    # user metadata: sample, excitation_nm, fluence, temperature_K, …
     template: str = ''          # follow this project template instead of `recipe`
     overrides: dict = field(default_factory=dict)   # {step: {param: value, 'enabled': bool}} for this dataset only
+    analysis: dict = field(default_factory=dict)    # {'fit': {...}, 'global': {...}}: settings + result summary
+
+    def path(self, base: Path | None = None) -> Path:
+        p = Path(self.source)
+        return base / p if not p.is_absolute() and base is not None else p
 
     def effective_recipe(self, templates: dict | None = None) -> Recipe:
         """The recipe that runs: the template (or own recipe) with this dataset's overrides applied. An override
@@ -88,10 +96,7 @@ class Entry:
         return recipe
 
     def load(self, base: Path | None = None, templates: dict | None = None):
-        path = Path(self.source)
-        if not path.is_absolute() and base is not None:
-            path = base / path
-        ds = load(path, self.importer, **self.import_options)
+        ds = load(self.path(base), self.importer, **self.import_options)
         ds = ds.with_(meta={**ds.meta, **self.meta})
         return self.effective_recipe(templates).apply(ds)
 
@@ -110,10 +115,14 @@ class Project:
         self.entries.append(entry)
         return entry
 
+    @property
+    def base(self) -> Path | None:
+        return self.path.parent if self.path else None
+
     def check(self) -> list[str]:
         problems = []
         for e in self.entries:
-            p = Path(e.source)
+            p = e.path(self.base)
             if not p.is_file():
                 problems.append(f'Missing: {p}')
             elif e.sha256 and sha256(p) != e.sha256:
@@ -130,7 +139,16 @@ class Project:
         return self.path
 
     def load(self, entry: Entry):
-        return entry.load(self.path.parent if self.path else None, self.templates)
+        return entry.load(self.base, self.templates)
+
+    def relink(self, entry: Entry, new_source) -> bool:
+        """Point an entry at a moved file. Returns True when its content is the one recorded (same SHA-256)."""
+        new_source = Path(new_source).resolve()
+        same = not entry.sha256 or sha256(new_source) == entry.sha256
+        entry.source = str(new_source)
+        if not same:
+            entry.sha256 = sha256(new_source)
+        return same
 
     @classmethod
     def open(cls, path) -> 'Project':

@@ -228,7 +228,7 @@ class ExplorePage(Page):
             self.s.pin('t', float(self.view.t[nearest(self.view.t, t)]))
 
     def to_fit(self):
-        self.s.fit_center = self.s.cursor[0]
+        self.s.fit_center = (self.s.cursor[0], self._widths()[0])
         self.win.show_page('fit')
 
     def add_map(self):
@@ -237,9 +237,15 @@ class ExplorePage(Page):
     def add_kinetics(self):
         dwl, _ = self._widths()
         wls = [w for w, h in self.s.pins_wl if not h] or [round(self.s.cursor[0], 2)]
-        self.s.add_figure('kinetics', dict(wavelengths=wls, half_width=dwl), '动力学')
+        mode = self.norm.value()
+        self.s.add_figure('kinetics', dict(wavelengths=wls, half_width=dwl, normalize=mode,
+                                           norm_at=self.s.cursor[1] if mode == 'point' else None),
+                          '动力学' + ('' if mode == 'none' else f' · 归一化（{dict(NORM)[mode]}）'))
 
     def add_spectra(self):
         _, dt = self._widths()
         ts = [t for t, h in self.s.pins_t if not h] or [self.s.cursor[1]]
-        self.s.add_figure('spectra', dict(delays=ts, rel_width=dt, normalize=self.norm.value() != 'none'), '多延时光谱')
+        mode = self.norm.value()
+        self.s.add_figure('spectra', dict(delays=ts, rel_width=dt, normalize=mode,
+                                          norm_at=self.s.cursor[0] if mode == 'point' else None),
+                          '多延时光谱' + ('' if mode == 'none' else f' · 归一化（{dict(NORM)[mode]}）'))

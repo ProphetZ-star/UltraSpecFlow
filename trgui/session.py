@@ -21,17 +21,42 @@ from trcore import export
 from trcore.fit import fit_rounds
 from trcore.globalfit import global_fit
 from trcore.io import load
-from trcore.io.matrix import read_columns
+from trcore.io.matrix import read_irf
 from trcore.project import Project, Entry
 from trcore.steps import Recipe, STEPS
 
 DEFAULT_TEMPLATES = {
     'TA-默认': Recipe(name='TA-默认').add('select_rounds', min_correlation=0.9).add('subtract_pre_t0', t_max=-0.5),
     'Kerr-默认': (Recipe(name='Kerr-默认').add('subtract_recorded_background', source='auto').add('apply_response')
-                .add('select_rounds', min_correlation=0.95)),
+                .add('select_rounds', min_correlation=0.95)
+                .add('round_average', weighting='frames', saturation='window')),   # Kerr Studio's rules
     'TRPL-默认': Recipe(name='TRPL-默认').add('select_rounds', min_correlation=0.95).add('subtract_baseline', percentile=5.0),
 }
 WHAT_TITLES = {'map': '二维图', 'kinetics': '动力学', 'spectra': '多延时光谱', 'fit': '拟合', 'components': '成分谱'}
+
+
+def _stat(path) -> list:
+    """[size, mtime] of a file, or None: cheap evidence that a file changed on disk."""
+    try:
+        st = Path(path).stat()
+        return [st.st_size, st.st_mtime_ns]
+    except OSError:
+        return None
+
+
+def _files_in(obj) -> list[str]:
+    """Paths given as 'file' / 'irf_file' parameters anywhere in a recipe or settings."""
+    out = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k in ('file', 'irf_file') and isinstance(v, str) and v:
+                out.append(v)
+            else:
+                out += _files_in(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            out += _files_in(v)
+    return out
 
 
 def _plain(obj):
@@ -117,11 +142,11 @@ class Session(QObject):
         entry = entry or self.entry
         if entry is None:
             return None
-        key = (entry.source, entry.importer, json.dumps(entry.import_options, sort_keys=True, ensure_ascii=False))
+        path = entry.path(self.project.base)
+        # the file's size and time are in the key, so a file replaced on disk is read again
+        key = (str(path), str(_stat(path)), entry.importer,
+               json.dumps(entry.import_options, sort_keys=True, ensure_ascii=False))
         if key not in self._raw:
-            path = Path(entry.source)
-            if not path.is_absolute() and self.project.path is not None:
-                path = self.project.path.parent / path
             self._raw[key] = load(path, entry.importer, **entry.import_options)
             while len(self._raw) > 8:
                 self._raw.popitem(last=False)
@@ -138,7 +163,7 @@ class Session(QObject):
         if entry is None:
             return None
         recipe = self.recipe(entry)
-        key = (id(entry), entry.importer, json.dumps(entry.import_options, sort_keys=True), recipe.to_json(),
+        key = (id(entry), self.data_key(entry), entry.importer, json.dumps(entry.import_options, sort_keys=True), recipe.to_json(),
                json.dumps(entry.meta, sort_keys=True, ensure_ascii=False, default=str), upto, tuple(skip))
         if key not in self._proc:
             self._proc[key] = recipe.apply(self.raw(entry), upto=upto, skip=skip)
@@ -146,10 +171,14 @@ class Session(QObject):
                 self._proc.popitem(last=False)
         return self._proc[key]
 
-    def data_key(self, entry: Entry) -> str:
-        """Changes when anything that feeds the entry's data changes (for 'needs regenerating')."""
-        text = json.dumps([entry.source, entry.importer, entry.import_options, self.recipe(entry).to_json(),
-                           entry.meta], sort_keys=True, ensure_ascii=False, default=str)
+    def data_key(self, entry: Entry, extra=None) -> str:
+        """Changes when anything that feeds the entry's data changes (for 'needs regenerating'): the source file
+        and every file the recipe reads (their size and time on disk), import options, recipe, metadata, and
+        `extra` (e.g. a figure's own settings, whose IRF file counts too)."""
+        recipe = self.recipe(entry).to_json()
+        files = [str(entry.path(self.project.base))] + _files_in(json.loads(recipe)) + _files_in(extra or {})
+        text = json.dumps([entry.source, entry.importer, entry.import_options, recipe, entry.meta,
+                           [(f, _stat(f)) for f in files], extra], sort_keys=True, ensure_ascii=False, default=str)
         return hashlib.sha1(text.encode('utf-8')).hexdigest()[:12]
 
     def add_entry(self, source, importer, import_options, template, meta, series='', series_value=None) -> Entry:
@@ -279,13 +308,32 @@ class Session(QObject):
         recipe.add(step, **_plain(params))
         self._store_base(recipe)
 
-    def remove_step(self, step: str):
-        """Out of the template (or own recipe); an override for it on this dataset goes too."""
+    def remove_step(self, step: str, scope: str | None = None):
+        """'template' scope: out of the template (or own recipe), for every dataset following it; an override for
+        it on this dataset goes too. 'one' scope on a dataset following a template: switched off for this dataset
+        only (an override), the template keeps it."""
+        if self._scope_is_one(scope):
+            if self.template_entry(step) is None:
+                self.entry.overrides.pop(step, None)
+            else:
+                self.entry.overrides[step] = {'enabled': False}
+            self._changed()
+            return
         if self.entry.template:
             self.entry.overrides.pop(step, None)
         recipe = self._base()
         recipe.entries = [e for e in recipe.entries if e['step'] != step]
         self._store_base(recipe)
+
+    def remove_text(self) -> tuple[str, int]:
+        """What removing a step does in the current scope, and how many datasets it changes."""
+        e = self.entry
+        if self._scope_is_one(None):
+            return '对这份数据停用这一步（模板不变）', 1
+        if e.template:
+            n = self.template_users(e.template)
+            return f'从模板“{e.template}”移除（影响 {n} 份数据）', n
+        return '从处理链移除这一步', 1
 
     def clear_override(self, step: str):
         if self.entry and self.entry.overrides.pop(step, None) is not None:
@@ -328,11 +376,30 @@ class Session(QObject):
     def run_fit(ds, settings: dict):
         s = dict(settings)
         center, half = s.pop('center'), s.pop('half_width')
-        irf_file = s.pop('irf_file', None)
+        irf_file, irf_unit = s.pop('irf_file', None), s.pop('irf_unit', 'auto')
         s.pop('skip_svd', None)
         if irf_file:
-            s['irf'] = read_columns(irf_file)
+            s['irf'] = read_irf(irf_file, irf_unit)
         return fit_rounds(ds, center, half_width=half, **s)
+
+    def record_fit(self, entry: Entry, settings: dict, result, key):
+        """Keep a fit in memory and its settings and numbers in the project (saved with it)."""
+        self.fits[id(entry)] = (settings, result, key)
+        entry.analysis = dict(entry.analysis or {})
+        entry.analysis['fit'] = _plain(dict(settings=settings, data_key=key[0] if key else '',
+                                           values=result.values, stderr=result.stderr, round_se=result.round_se,
+                                           fixed=result.fixed, chi2=result.chi2_red, weighted=result.weighted,
+                                           warnings=result.warnings, when=time.strftime('%Y-%m-%d %H:%M')))
+        self.dirty = True
+
+    def record_global(self, entry: Entry, settings: dict, result, key):
+        self.globals[id(entry)] = (settings, result, key)
+        entry.analysis = dict(entry.analysis or {})
+        entry.analysis['global'] = _plain(dict(settings=settings, data_key=key[0] if isinstance(key, tuple) else key,
+                                              taus=list(result.taus), tau_stderr=getattr(result, 'tau_stderr', None),
+                                              rms=getattr(result, 'rms', None),
+                                              when=time.strftime('%Y-%m-%d %H:%M')))
+        self.dirty = True
 
     @staticmethod
     def run_global(ds, settings: dict):
@@ -359,7 +426,10 @@ class Session(QObject):
             return spec['status']
         if not (0 <= spec.get('entry', -1) < len(self.entries)):
             return 'failed'
-        return 'ok' if spec.get('generated_key') == self.data_key(self.entries[spec['entry']]) else 'stale'
+        return 'ok' if spec.get('generated_key') == self.figure_key(spec) else 'stale'
+
+    def figure_key(self, spec: dict) -> str:
+        return self.data_key(self.entries[spec['entry']], dict(params=spec.get('params'), options=spec.get('options')))
 
     def preset_for(self, spec: dict) -> str:
         entry = self.entries[spec['entry']] if 0 <= spec.get('entry', -1) < len(self.entries) else None
@@ -381,30 +451,41 @@ class Session(QObject):
         p, o = spec['params'], spec['options']
         tu = o.get('time_unit') or None
         name = _safe(f'{self.name_of(entry)}_{spec["what"]}_{spec["id"]}')
+        notes = []
         if spec['what'] == 'map':
-            job, _ = export.ta_map(self.processed(entry=entry), csv_dir, name, zlim=o.get('zlim'), time_unit=tu)
+            ds = self.processed(entry=entry)
+            job, stats = export.ta_map(ds, csv_dir, name, zlim=o.get('zlim'), time_unit=tu)
+            export.full_map(ds, Path(csv_dir) / f'{name}_全部数据.csv', time_unit=tu)
         elif spec['what'] == 'kinetics':
-            job, _ = export.kinetics_table(self.processed(entry=entry), p['wavelengths'], csv_dir, name,
-                                           half_width=p.get('half_width', 2.0), preset=p.get('preset'), time_unit=tu)
+            job, stats = export.kinetics_table(self.processed(entry=entry), p['wavelengths'], csv_dir, name,
+                                               half_width=p.get('half_width', 2.0), preset=p.get('preset'), time_unit=tu,
+                                               normalize=p.get('normalize', 'none'), norm_at=p.get('norm_at'))
         elif spec['what'] == 'spectra':
-            job, _ = export.spectra(self.processed(entry=entry), p['delays'], csv_dir, name,
-                                    rel_width=p.get('rel_width', 0.05), normalize=bool(p.get('normalize')))
+            job, stats = export.spectra(self.processed(entry=entry), p['delays'], csv_dir, name,
+                                        rel_width=p.get('rel_width', 0.05), normalize=p.get('normalize', 'none'),
+                                        norm_at=p.get('norm_at'))
         elif spec['what'] == 'fit':
             ds = self.processed(skip=('svd_denoise',) if p.get('skip_svd', True) else (), entry=entry)
+            result = self.run_fit(ds, p)
+            f, tu_ = export.time_unit_for(ds, tu)
+            export.fit_data(result, Path(csv_dir) / f'{name}_拟合数据.csv', f, tu_)
             if ds.kind == 'TRPL':
-                result = self.run_fit(ds, p)
-                irf = read_columns(p['irf_file']) if p.get('irf_file') else None
-                job, _ = export.decay_trace(result, ds, csv_dir, name, irf=irf, time_unit=tu)
+                irf = read_irf(p['irf_file'], p.get('irf_unit', 'auto')) if p.get('irf_file') else None
+                job, stats = export.decay_trace(result, ds, csv_dir, name, irf=irf, time_unit=tu)
             else:
-                job, _ = export.kinetics_table(ds, [p['center']], csv_dir, name, half_width=p['half_width'],
-                                               preset='kinetics_fit', time_unit=tu)
+                job, stats = export.kinetics_table(ds, [p['center']], csv_dir, name, half_width=p['half_width'],
+                                                   preset='kinetics_fit', time_unit=tu)
+            notes.append('图中的拟合线由 NatureStyle 在 Origin 里重新拟合，参数可能与 TR Studio 不同；'
+                         'TR Studio 的拟合见“_拟合数据.csv”')
         elif spec['what'] == 'components':
             ds = self.processed(skip=('svd_denoise',) if p.get('skip_svd', True) else (), entry=entry)
             settings = {k: v for k, v in p.items() if k != 'which'}
             g = self.run_global(ds, settings)
-            job, _ = export.component_spectra(g, ds, csv_dir, name, which=p.get('which', 'das'))
+            job, stats = export.component_spectra(g, ds, csv_dir, name, which=p.get('which', 'das'))
         else:
             raise ValueError(f'unknown figure type {spec["what"]}')
+        line = export.describe_stats(stats)
+        spec['note'] = '；'.join(([line] if line else []) + notes)
         job.options.update(width_mm=o.get('width_mm', 60), height_mm=o.get('height_mm', 50))
         return job
 
