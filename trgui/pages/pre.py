@@ -18,6 +18,7 @@ from trcore.steps import STAGE_TITLES, STEPS, chirp_curve, estimate_chirp, fit_c
 from .. import style
 from ..plotting import CurvePlot, MapView, styled_plot
 from ..widgets import (Card, ParamForm, STEP_HINTS, Segmented, button, field, fmt, hbox, hr, label, parse_float, sec)
+from ..log_text import log_text
 from .base import Page, Switch
 
 
@@ -178,7 +179,8 @@ class PrePage(Page):
         lines = list(self.after.log[len(self.before.log):])
         if not enabled:
             lines = ['这一步已停用（左侧复选框），数据不经过它。']
-        self.diag.setText('\n'.join(lines) or '—')
+        self.diag.setToolTip('\n'.join(lines))
+        self.diag.setText('\n'.join(log_text(line) for line in lines) or '—')
 
     def _show_views(self):
         if self.s.entry is None or self.step is None:
