@@ -17,6 +17,7 @@ from .. import style
 from ..plotting import MapView
 from ..session import default_template_for
 from ..widgets import Card, button, checkbox, field, hbox, hr, label, parse_float, sec
+from ..log_text import log_text
 from .base import Page
 
 SIGNALS = [('TA · ΔA (mOD)', 'TA', 'ΔA', 'mOD'), ('TA · ΔA (OD)', 'TA', 'ΔA', 'OD'), ('TA · ΔT/T', 'TA', 'ΔT/T', ''),
@@ -299,8 +300,10 @@ class ImportPage(Page):
         self.pv_error.hide()
         units = ds.meta.get('units_detected')
         self.pv_summary.setText(ds.summary() + f'\n信号：{ds.signal.label}'
-                                + (f'\n单位：{units}（不对就在右侧改）' if units else ''))
-        self.pv_log.setText(ds.log[-1] if ds.log else '')
+                                + (f'\n单位：{log_text(units)}（不对就在右侧改）' if units else ''))
+        original = ds.log[-1] if ds.log else ''
+        self.pv_log.setText(log_text(original))
+        self.pv_log.setToolTip(original)
         self.pv_map.set_data(ds.aligned())
 
     # ---- import -----------------------------------------------------------------------------------------------
