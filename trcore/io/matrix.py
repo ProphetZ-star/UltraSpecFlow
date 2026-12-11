@@ -101,7 +101,7 @@ def read_irf(path, unit: str = 'auto'):
 
 
 def read_matrix(path, kind: str = 'TA', orientation: str = 'auto', signal: Signal | None = None,
-                name: str | None = None, t_unit: str = 'auto', wl_unit: str = 'auto') -> Dataset:
+                name: str | None = None, t_unit: str = 'auto', wl_unit: str = 'auto', cancel=None) -> Dataset:
     path = Path(path)
     lines = [ln.strip() for ln in path.read_text(encoding='utf-8-sig', errors='replace').splitlines()]
     lines = [ln for ln in lines if ln and ln[0] not in '#;%']
@@ -180,6 +180,6 @@ def read_matrix(path, kind: str = 'TA', orientation: str = 'auto', signal: Signa
     note = (f'Imported matrix {path.name}: {len(t)} delays × {len(wl)} columns '
             f'({orientation.replace("_", " ")}; {t_note}; {wl_note})')
     return Dataset(t=t, wl=wl, data=z[None], kind=kind, signal=sig, t_unit='ps', wl_unit=unit, name=name or path.stem,
-                   meta=dict(source=str(path), source_sha256=sha256(path), importer='matrix', orientation=orientation,
+                   meta=dict(source=str(path), source_sha256=sha256(path, cancel=cancel), importer='matrix', orientation=orientation,
                              units_detected=f'{t_note}; {wl_note}'),
                    log=(note,))

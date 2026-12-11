@@ -52,16 +52,18 @@ def _attr(node, name, default=None):
     return value
 
 
-def sha256(path, chunk=1 << 20) -> str:
+def sha256(path, chunk=1 << 20, cancel=None) -> str:
     h = hashlib.sha256()
     with open(path, 'rb') as f:
         while block := f.read(chunk):
+            if cancel is not None and cancel.is_set():
+                raise InterruptedError("Import cancelled")
             h.update(block)
     return h.hexdigest()
 
 
 def read_kerr(path, subtract_background: bool = False, apply_response: bool = False, exclude_saturated: bool = True,
-              exclude_unstable: bool = False, position_tolerance_um: float | None = None) -> Dataset:
+              exclude_unstable: bool = False, position_tolerance_um: float | None = None, cancel=None) -> Dataset:
     """subtract_background / apply_response run the matching recipe steps right away (for scripts); in a
     project leave them off and use the steps."""
     path = Path(path)
@@ -125,6 +127,8 @@ def read_kerr(path, subtract_background: bool = False, apply_response: bool = Fa
         base_sums = np.zeros(shape[:2])
         spectra = frame['spectra']
         for a in range(0, count, BLOCK):
+            if cancel is not None and cancel.is_set():
+                raise InterruptedError("Import cancelled")
             b = min(count, a + BLOCK)
             raw = np.asarray(spectra[a:b], float)
             if full_scale is not None:
@@ -159,7 +163,7 @@ def read_kerr(path, subtract_background: bool = False, apply_response: bool = Fa
              f'saturated points: {saturated_points}' + (' (saturated pixels excluded)' if exclude_saturated and saturated_points else ''),
              f'unstable-temperature frames: {int(unstable.sum())}' + (' (excluded)' if exclude_unstable and unstable.any() else ''),
              f'off-position frames: {int(off.sum())}' if position_tolerance_um is not None else 'position tolerance: off']
-    meta = dict(source=str(path), source_sha256=sha256(path), importer='kerr_h5', exposure_s=exposure, camera=camera,
+    meta = dict(source=str(path), source_sha256=sha256(path, cancel=cancel), importer='kerr_h5', exposure_s=exposure, camera=camera,
                 frames=count, saturated_points=saturated_points, unstable_frames=int(unstable.sum()),
                 off_position_frames=int(off.sum()), position_error_max_um=(float(np.nanmax(error_um)) if np.isfinite(error_um).any() else None),
                 round_ids=[int(r) for r in rounds], **{k: v for k, v in root.items() if v is not None},

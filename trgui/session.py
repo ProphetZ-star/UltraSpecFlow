@@ -103,8 +103,9 @@ class Session(QObject):
     message = Signal(str)              # one line for the status bar
     scopeChanged = Signal()
 
-    def __init__(self):
+    def __init__(self, raw_cache_bytes=1 << 30):
         super().__init__()
+        self.raw_cache_bytes = raw_cache_bytes
         self.project = Project(templates={k: recipe_dict(v) for k, v in DEFAULT_TEMPLATES.items()})
         self.index = -1
         self.scope = 'template'
@@ -146,13 +147,40 @@ class Session(QObject):
         # the file's size and time are in the key, so a file replaced on disk is read again
         key = (str(path), str(_stat(path)), entry.importer,
                json.dumps(entry.import_options, sort_keys=True, ensure_ascii=False))
-        if key not in self._raw:
-            self._raw[key] = load(path, entry.importer, **entry.import_options)
-            while len(self._raw) > 8:
-                self._raw.popitem(last=False)
-        ds = self._raw[key]
+        if key in self._raw:
+            ds = self._raw[key]
+            self._raw.move_to_end(key)
+        else:
+            ds = self.read_source(path, entry.importer, entry.import_options)
+            self.cache_raw(key, ds)
         meta = {k: v for k, v in entry.meta.items() if v not in (None, '')}
         return ds.with_(meta={**ds.meta, **meta}, name=self.name_of(entry))
+
+    @staticmethod
+    def read_source(path, importer, options, cancel=None):
+        stamp = _stat(path)
+        ds = load(path, importer, cancel=cancel, **options)
+        if stamp != _stat(path):
+            raise ValueError('读取期间文件发生变化，请重新读取')
+        return ds
+
+    def cache_raw(self, key, ds):
+        def size(data):
+            arrays = [data.t, data.wl, data.data, data.round_used, *data.aux.values()]
+            return sum(getattr(v, 'nbytes', 0) for v in arrays)
+        self._raw[key] = ds
+        self._raw.move_to_end(key)
+        total = sum(size(item) for item in self._raw.values())
+        while total > max(0, self.raw_cache_bytes) and self._raw:
+            total -= size(self._raw.popitem(last=False)[1])
+
+    def accept_import(self, entry, ds, importer, options):
+        entry.importer, entry.import_options = importer, dict(options)
+        entry.sha256 = ds.meta['source_sha256']
+        path = entry.path(self.project.base)
+        key = (str(path), str(_stat(path)), importer, json.dumps(options, sort_keys=True, ensure_ascii=False))
+        self.cache_raw(key, ds)
+        self.dirty = True
 
     def recipe(self, entry: Entry | None = None) -> Recipe:
         entry = entry or self.entry
@@ -181,8 +209,13 @@ class Session(QObject):
                            [(f, _stat(f)) for f in files], extra], sort_keys=True, ensure_ascii=False, default=str)
         return hashlib.sha1(text.encode('utf-8')).hexdigest()[:12]
 
-    def add_entry(self, source, importer, import_options, template, meta, series='', series_value=None) -> Entry:
-        entry = self.project.add(source, importer=importer, **import_options)
+    def add_entry(self, source, importer, import_options, template, meta, series='', series_value=None, loaded=None) -> Entry:
+        if loaded is None:
+            entry = self.project.add(source, importer=importer, **import_options)
+        else:
+            entry = Entry(source=str(Path(source).resolve()), importer=importer)
+            self.accept_import(entry, loaded, importer, import_options)
+            self.entries.append(entry)
         entry.template = template or ''
         entry.meta = {k: v for k, v in meta.items() if v not in (None, '')}
         entry.series, entry.series_value = series, series_value

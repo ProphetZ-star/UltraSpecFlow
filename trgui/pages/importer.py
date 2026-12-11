@@ -2,7 +2,8 @@
 file as it will be read, and the settings that become the dataset's import options."""
 from __future__ import annotations
 
-import json
+from threading import Event
+from PySide6.QtWidgets import QMessageBox
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -54,7 +55,9 @@ class ImportPage(Page):
     def __init__(self, session, window):
         super().__init__(session, window)
         self.rows: list[dict] = []
-        self._previews = {}
+        self._preview_version = 0
+        self._syncing = False
+        self._cancel = None
         lay = QVBoxLayout(self.center); lay.setContentsMargins(12, 12, 12, 12); lay.setSpacing(10)
         lay.addWidget(DropZone(self.add_files, self.pick_files))
 
@@ -147,9 +150,14 @@ class ImportPage(Page):
         p.add(field('加入系列', self.series))
         self.template = QComboBox()
         p.add(field('处理链', self.template))
+        p.add(button('应用到同类文件', '', self.apply_to_kind))
+        p.add(button('重导当前数据…', '', self.prepare_reimport))
         p.end()
         self.go = button('导入', 'primary', self.do_import)
         p.add_foot(self.go)
+        self.cancel_btn = button('取消导入', '', lambda: self._cancel and self._cancel.set())
+        self.cancel_btn.hide()
+        p.add_foot(self.cancel_btn)
         for w in (self.fmt, self.signal, self.orient, self.t_unit, self.wl_unit):
             w.currentIndexChanged.connect(self.settings_changed)
         for w in (self.k_sat, self.k_unstable):
@@ -179,7 +187,7 @@ class ImportPage(Page):
             if path in known or not Path(path).is_file():
                 continue
             g = guess_series(path)
-            self.rows.append(dict(path=path, flu=g.get('fluence_uJcm2'), temp=g.get('temperature_K'),
+            self.rows.append(dict(path=path, fmt='auto', opts={}, flu=g.get('fluence_uJcm2'), temp=g.get('temperature_K'),
                                   power=g.get('power_mW'), exc=g.get('excitation_nm'), pol=g.get('polarization'),
                                   status='就绪', error=''))
         self.fill_table()
@@ -237,19 +245,23 @@ class ImportPage(Page):
     def _update_go(self):
         n = sum(1 for r in self.rows if r['status'] != '已导入')
         self.go.setText(f'导入队列中 {n} 个文件' if n else '导入')
-        self.go.setEnabled(n > 0)
+        self.go.setEnabled(n > 0 and self._cancel is None)
 
     # ---- settings → import options --------------------------------------------------------------------------
     def importer(self, path):
-        f = self.fmt.currentData()
+        f = next(r['fmt'] for r in self.rows if r['path'] == path)
         return importer_for(path) if f == 'auto' else f
 
     def kind_text(self, path):
         if self.importer(path) == 'kerr_h5':
             return 'Kerr HDF5 · TRPL'
-        return '矩阵 · ' + SIGNALS[self.signal.currentIndex()][1]
+        opts = self.options(path)
+        return '矩阵 · {} · {} / {}'.format(opts.get('kind', 'TA'), opts.get('t_unit', '自动'), opts.get('wl_unit', '自动'))
 
-    def options(self, path) -> dict:
+    def options(self, path):
+        return dict(next(r['opts'] for r in self.rows if r['path'] == path))
+
+    def _widget_options(self, path) -> dict:
         if self.importer(path) == 'kerr_h5':
             opts = dict(exclude_saturated=self.k_sat.isChecked(), exclude_unstable=self.k_unstable.isChecked())
             try:
@@ -267,46 +279,91 @@ class ImportPage(Page):
             opts['wl_unit'] = self.wl_unit.currentData()
         return opts
 
+    def _selected(self):
+        indices = self.table.selectionModel().selectedRows()
+        return self.rows[indices[0].row()] if indices and indices[0].row() < len(self.rows) else None
+
     def settings_changed(self):
-        self._previews.clear()
-        for r in self.rows:
-            if r['status'] != '已导入':
-                r['status'], r['error'] = '就绪', ''
+        row = self._selected()
+        if self._syncing or row is None:
+            return
+        row['fmt'] = self.fmt.currentData()
+        row['opts'] = self._widget_options(row['path'])
         self.fill_table()
         self.preview_selected()
 
-    def _load(self, path):
-        imp, opts = self.importer(path), self.options(path)
-        key = (path, imp, json.dumps(opts, sort_keys=True, ensure_ascii=False))
-        if key not in self._previews:
-            self._previews[key] = load(path, imp, **opts)
-        return self._previews[key]
+    def apply_to_kind(self):
+        row = self._selected()
+        if not row:
+            return
+        for other in self.rows:
+            if other['status'] != '已导入' and self.importer(other['path']) == self.importer(row['path']):
+                other['opts'] = row['opts'].copy()
+        self.fill_table()
+
+    def _show_settings(self, row):
+        opts = row['opts']
+        self._syncing = True
+        try:
+            for widget, value in [(self.fmt, row['fmt']), (self.orient, opts.get('orientation', 'auto')),
+                                  (self.t_unit, opts.get('t_unit', 'auto')), (self.wl_unit, opts.get('wl_unit', 'auto'))]:
+                widget.setCurrentIndex(max(0, widget.findData(value)))
+            signal = opts.get('signal', {})
+            self.signal.setCurrentIndex(next((i for i, (_, kind, name, unit) in enumerate(SIGNALS)
+                if kind == opts.get('kind', 'TA') and name == signal.get('name') and unit == signal.get('unit')), 0))
+            self.k_sat.setChecked(opts.get('exclude_saturated', True))
+            self.k_unstable.setChecked(opts.get('exclude_unstable', False))
+            self.k_pos.setText(str(opts.get('position_tolerance_um', '')))
+        finally:
+            self._syncing = False
+
+    def prepare_reimport(self):
+        entry = self.s.entry
+        if entry is None:
+            return
+        path = str(entry.path(self.s.project.base))
+        if not Path(path).is_file():
+            self.s.message.emit('源文件不存在，请先重新定位文件')
+            return
+        self.add_files([path])
+        row = next(r for r in self.rows if r['path'] == path)
+        row.update(target=entry, fmt=entry.importer, opts=dict(entry.import_options), status='待重导')
+        self.fill_table()
+        self.table.selectRow(self.rows.index(row))
+        self.preview_selected()
 
     def preview_selected(self):
-        sel = self.table.selectionModel().selectedRows() if self.table.selectionModel() else []
-        if not sel:
+        self._preview_version += 1
+        version = self._preview_version
+        row = self._selected()
+        if row is None:
             return
-        r = self.rows[sel[0].row()]
-        self.pv_name.setText(Path(r['path']).name)
-        try:
-            ds = self._load(r['path'])
-        except Exception as exc:
-            self.pv_error.setText(f'读取失败：{exc}'); self.pv_error.show()
-            self.pv_summary.setText(''); self.pv_log.setText(''); self.pv_map.set_data(None)
-            r['status'], r['error'] = '读取失败', str(exc)
-            self.fill_table()
-            return
+        self._show_settings(row)
+        path = row['path']
+        imp, opts = self.importer(path), self.options(path)
+        self.pv_name.setText(Path(path).name)
+        self.pv_summary.setText('正在读取…')
         self.pv_error.hide()
-        units = ds.meta.get('units_detected')
-        self.pv_summary.setText(ds.summary() + f'\n信号：{ds.signal.label}'
-                                + (f'\n单位：{units}（不对就在右侧改）' if units else ''))
-        self.pv_log.setText(ds.log[-1] if ds.log else '')
-        self.pv_map.set_data(ds.aligned())
+        self.pv_log.clear()
+        self.pv_map.set_data(None)
+        def active():
+            return version == self._preview_version and self._selected() is row
+        def done(ds):
+            if active():
+                self.pv_summary.setText(ds.summary() + f' · {ds.signal.label}')
+                self.pv_log.setText(ds.log[-1] if ds.log else '')
+                self.pv_map.set_data(ds.aligned())
+        def failed(message):
+            if active():
+                self.pv_summary.clear()
+                self.pv_error.setText(message)
+                self.pv_error.show()
+        self.s.run_async('预览', lambda: self.s.read_source(path, imp, opts), done, failed)
 
     # ---- import -----------------------------------------------------------------------------------------------
     def do_import(self):
         todo = [r for r in self.rows if r['status'] != '已导入']
-        if not todo:
+        if self._cancel is not None or not todo:
             return
         settings = [(r, self.importer(r['path']), self.options(r['path'])) for r in todo]
         series = self.series.currentData()
@@ -320,18 +377,35 @@ class ImportPage(Page):
         tpl_choice = self.template.currentData()
         self.go.setEnabled(False)
 
+        cancel = self._cancel = Event()
+        project = self.s.project
+        self.cancel_btn.show()
+
         def work():
             out = []
             for r, imp, opts in settings:
                 try:
-                    out.append((r, imp, opts, load(r['path'], imp, **opts), ''))
+                    if cancel.is_set():
+                        break
+                    ds = self.s.read_source(r['path'], imp, opts, cancel)
+                    if cancel.is_set():
+                        break
+                    before = self.s.read_source(r['path'], r['target'].importer, r['target'].import_options, cancel) if r.get('target') else None
+                    out.append((r, imp, opts, ds, before, ''))
+                except InterruptedError:
+                    break
                 except Exception as e:
-                    out.append((r, imp, opts, None, str(e)))
+                    out.append((r, imp, opts, None, None, str(e)))
             return out
 
         def done(results):
             first = None
-            for r, imp, opts, ds, err in results:
+            self._cancel = None
+            self.cancel_btn.hide()
+            if self.s.project is not project:
+                self.refresh()
+                return
+            for r, imp, opts, ds, before, err in results:
                 if ds is None:
                     r['status'], r['error'] = '读取失败', err
                     continue
@@ -341,12 +415,24 @@ class ImportPage(Page):
                 if r['temp'] is not None: meta['temperature_K'] = r['temp']
                 if r.get('pol') and not meta.get('polarization'): meta['polarization'] = r['pol']
                 value = {'fluence': r['flu'], 'temperature': r['temp'], 'power': r.get('power')}.get(series)
-                entry = self.s.add_entry(r['path'], imp, opts, tpl, meta, series or '', value)
-                key = (entry.source, entry.importer, json.dumps(entry.import_options, sort_keys=True, ensure_ascii=False))
-                self.s._raw[key] = ds
+                if before is not None:
+                    entry = r['target']
+                    if not any(e is entry for e in self.s.entries):
+                        continue
+                    def summary(data):
+                        counts = data.aux.get('frame_counts')
+                        return data.summary() + (f' · 有效帧 {int(counts.sum())}' if counts is not None else '')
+                    if QMessageBox.question(self.center, '确认重导', summary(before) + '\\n→ ' + summary(ds)) != QMessageBox.Yes:
+                        continue
+                    self.s.accept_import(entry, ds, imp, opts)
+                    self.s.recipeChanged.emit()
+                    self.s.figuresChanged.emit()
+                    r.pop('target', None)
+                else:
+                    entry = self.s.add_entry(r['path'], imp, opts, tpl, meta, series or '', value, loaded=ds)
                 r['status'] = '已导入'
                 if first is None:
-                    first = len(self.s.entries) - 1
+                    first = next(i for i, e in enumerate(self.s.entries) if e is entry)
             self.fill_table()
             self.s.entriesChanged.emit()
             if first is not None:
