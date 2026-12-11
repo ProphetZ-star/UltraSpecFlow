@@ -321,6 +321,8 @@ class FitPage(Page):
                 cb.setChecked(not self.fit_t0.isChecked()); cb.setEnabled(False)
             elif name == 'fwhm':
                 cb.setChecked(not self.fit_fwhm.isChecked() or self.irf.value() != 'gaussian'); cb.setEnabled(False)
+            elif name == 'offset' and self.offset.currentData() == 'pre_t0':
+                cb.setChecked(True); cb.setEnabled(False)      # computed from the trace, never fitted
             else:
                 cb.setChecked((name in r.fixed) if r is not None else was_fixed)
         if r is not None:

@@ -45,3 +45,17 @@ def test_old_true_false_settings_still_mean_free_and_none():
     assert none.settings['offset'] == 'none' and 'offset' not in none.values
     with pytest.raises(ValueError):
         fit_trace(t, y, offset='later')
+
+
+def test_fit_page_reads_old_offset_settings():
+    from trgui.app import make_app
+    from trgui.mainwindow import MainWindow
+    make_app([])
+    win = MainWindow(); page = win.pages['fit']
+    page.center_wl.setText('600')
+    assert page.settings()['offset'] == 'pre_t0'
+    assert 'offset' not in page.settings().get('initial', {})          # computed from the trace, not an input
+    for old, new in ((True, 'free'), (False, 'none'), ('pre_t0', 'pre_t0')):
+        page.apply_settings(dict(page.settings(), offset=old))
+        assert page.offset.currentData() == new
+    win.s.dirty = False; win.close()
