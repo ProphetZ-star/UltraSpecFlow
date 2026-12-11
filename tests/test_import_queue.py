@@ -1,7 +1,7 @@
 from trgui.session import Session
 from trgui.app import make_app
 from trgui.mainwindow import MainWindow
-from PySide6.QtCore import QThreadPool
+from PySide6.QtCore import QCoreApplication, QEvent, QThreadPool
 
 
 def test_row_options_and_cache(tmp_path):
@@ -35,6 +35,9 @@ def test_row_options_and_cache(tmp_path):
     app.processEvents()
     win.s.dirty = False
     win.close()
+    win.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    app.processEvents()
 
 def test_replacement_during_reimport_keeps_old_entry(tmp_path):
     import pytest
