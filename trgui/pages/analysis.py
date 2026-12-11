@@ -86,13 +86,15 @@ class AnalysisPage(Page):
     def _build_panel(self):
         p = self.panel
         p.add(sec('全局分析'))
-        self.model = Segmented([('parallel', '平行 → DAS'), ('sequential', '顺序 → EAS')], 'parallel')
+        self.model = Segmented([('parallel', '平行 → DAS'), ('sequential', '指定顺序模型 → EAS')], 'parallel')
         p.add(self.model)
         self.k = QSpinBox(); self.k.setRange(1, 6); self.k.setValue(2)
         self.refine = QSpinBox(); self.refine.setRange(0, 3)
         p.add(hbox(field('分量数 k', self.k), field('啁啾修正阶数', self.refine)))
         self.infinite = checkbox('最后一个分量寿命无限长（长寿命背景）')
         p.add(self.infinite)
+        self.multistart = checkbox('用 5 组初始寿命检验稳定性')
+        p.add(self.multistart)
         self.taus = QLineEdit(); self.taus.setPlaceholderText('空 = 自动；如 0.5, 20')
         p.add(field('初始寿命 (ps)', self.taus))
         p.add(label('奇异值在噪声底之上的个数是 k 的起点；看 SVD 视图。啁啾修正在已有 t₀(λ) 上再拟合一个'
@@ -129,6 +131,8 @@ class AnalysisPage(Page):
                  fit_fwhm=self.fit_fwhm.isChecked(), t0=parse_float(self.t0.text()), fit_t0=self.fit_t0.isChecked(),
                  infinite_last=self.infinite.isChecked(), refine_chirp=self.refine.value(),
                  skip_svd=self.skip_svd.isChecked())
+        if self.multistart.isChecked():
+            s['starts'] = 5
         taus = parse_floats(self.taus.text())
         if taus:
             need = s['k'] - int(s['infinite_last'])
@@ -141,6 +145,7 @@ class AnalysisPage(Page):
         return s
 
     def apply_settings(self, s):
+        self.multistart.setChecked(s.get('starts', 1) > 1)
         self.k.setValue(s.get('k', 2)); self.model.setValue(s.get('model', 'parallel'))
         self.fwhm.setText(fmt(s.get('fwhm', 0.1))); self.fit_fwhm.setChecked(bool(s.get('fit_fwhm')))
         self.t0.setText(fmt(s.get('t0', 0))); self.fit_t0.setChecked(bool(s.get('fit_t0', True)))
@@ -243,7 +248,7 @@ class AnalysisPage(Page):
             self.p_u.line(d['t'], d['u'][:, i] * d['s'][i], c, 1.4)
             self.p_v.line(d['wl'], d['v'][i], c, 1.4)
         self.p_v.getPlotItem().getAxis('bottom').setLabel(f'λ ({ds.wl_unit})')
-        self.view_card.setTitle(f'SVD · 前 {d["u"].shape[1]} 个分量（u 已乘奇异值）· 虚线为当前 k')
+        self.view_card.setTitle(f'SVD · 前 {d["u"].shape[1]} 个分量（u 已乘奇异值）· {d["rows"].sum()} 行 × {d["cols"].sum()} 列 · 覆盖 {d["coverage"]:.1%}')
 
     @staticmethod
     def _tau_text(tau, unit):
@@ -268,8 +273,13 @@ class AnalysisPage(Page):
         extra = ''
         if r.settings.get('chirp_correction'):
             extra = ' · 啁啾修正系数 ' + ', '.join(fmt(c, 3) for c in r.settings['chirp_correction'])
+        trials = r.settings.get('trials', [])
+        if len(trials) > 1:
+            spread = np.ptp([row['taus'] for row in trials], axis=0)
+            extra += ' · 寿命极差 (ps) ' + ', '.join(fmt(v, 3) for v in spread)
+            extra += ' · 各起点残差平方和 ' + ', '.join(fmt(row['rss'], 4) for row in trials)
         self.stats.setText(f't₀ = {fmt(r.t0, 4)} · FWHM = {fmt(r.fwhm, 3)} · rms {fmt(r.rms, 3)} · '
-                           f'{r.points_used} 点 / {r.cols_used} 列{extra}')
+                           f'{r.points_used} 点 · {r.rows.sum()} 行 / {r.cols_used} 列 · 覆盖 {r.coverage:.1%}{extra}')
         self.warn.setText('\n'.join('⚠ ' + w for w in r.warnings)); self.warn.setVisible(bool(r.warnings))
 
     # ---- actions ----------------------------------------------------------------------------------------------
