@@ -124,6 +124,7 @@ def read_kerr(path, subtract_background: bool = False, apply_response: bool = Fa
 
         shape = (len(rounds), len(t), pixels)
         sums = np.zeros(shape); counts = np.zeros(shape[:2]); saturated = np.zeros(shape, bool)
+        whole = np.zeros(count, bool)      # frames with every pixel at full scale (import quality)
         base_sums = np.zeros(shape[:2])
         spectra = frame['spectra']
         for a in range(0, count, BLOCK):
@@ -133,6 +134,7 @@ def read_kerr(path, subtract_background: bool = False, apply_response: bool = Fa
             raw = np.asarray(spectra[a:b], float)
             if full_scale is not None:
                 hit = raw >= full_scale
+                whole[a:b] = hit.all(axis=1)
                 if hit.any():
                     rows = np.flatnonzero(hit.any(axis=1) & keep[a:b])   # as Kerr Studio: kept frames only
                     for k in rows:
@@ -159,16 +161,16 @@ def read_kerr(path, subtract_background: bool = False, apply_response: bool = Fa
             group = index[:, 0] == rid
             recorded = set(index[group, 1].tolist())
             kept = group & keep
-            # Saturation normally masks individual pixels. Only wholly saturated
-            # spectra remove every signal channel from a round/time point.
-            lost = kept & saturated.all(axis=2)[ri, ti] if exclude_saturated else np.zeros(count, bool)
+            # Saturation normally masks individual pixels; a frame counts as lost to saturation only when
+            # every one of its own pixels is at full scale (per frame, not the per-point mask).
+            lost = kept & whole if exclude_saturated else np.zeros(count, bool)
             missing = None if plan is None else [float(x) for i, x in enumerate(plan) if i not in recorded]
             quality['rounds'].append(dict(round=int(rid), planned=None if plan is None or frames_per_point is None
                 else int(len(plan) * frames_per_point), recorded=int(group.sum()), valid=int(kept.sum()-lost.sum()),
                 temperature=int((group & unstable).sum()) if exclude_unstable else 0,
                 position=int((group & off & ~(unstable if exclude_unstable else np.zeros(count,bool))).sum()),
                 fully_saturated=int(lost.sum()), missing_delays_ps=missing,
-                empty_reason=('未采集' if not group.any() else '筛选后无有效信号') if not (kept & ~lost).any() else ''))
+                empty_reason=('not acquired' if not group.any() else 'no valid frames after filtering') if not (kept & ~lost).any() else ''))
         root = {k: _attr(f, k) for k in ('run_id', 'source_mode', 'created_utc', 'ended_utc', 'terminal_status',
                                           'software_version', 'completed_rounds')}
         settings = {k: _attr(acquisition, k) for k in ('center_nm', 'grating', 'slit_um', 'readout_mode', 'hbin', 'vbin')}

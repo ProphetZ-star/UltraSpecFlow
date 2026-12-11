@@ -64,6 +64,9 @@ def _plain(obj):
     return json.loads(json.dumps(obj, ensure_ascii=False, default=lambda v: v.tolist() if hasattr(v, 'tolist') else str(v)))
 
 
+EMPTY_REASONS = {'not acquired': '未采集', 'no valid frames after filtering': '筛选后无有效信号'}
+
+
 def quality_table(ds):
     from html import escape
     quality = ds.meta.get('import_quality')
@@ -74,7 +77,8 @@ def quality_table(ds):
         missing = info['missing_delays_ps']
         gaps = '未知' if missing is None else ', '.join(f'{v:g}' for v in missing) or '无'
         planned = info['planned'] if info['planned'] is not None else '未知'
-        rows.append(f"<tr><td>{info['round']+1}</td><td>{info['valid']}/{planned} {info['empty_reason']}</td>"
+        reason = EMPTY_REASONS.get(info['empty_reason'], info['empty_reason'])
+        rows.append(f"<tr><td>{info['round']+1}</td><td>{info['valid']}/{planned} {reason}</td>"
                     f"<td>{info['temperature']}/{info['position']}/{info['fully_saturated']}</td><td>{gaps}</td></tr>")
     intervals = quality.get('response_ranges')
     coverage = '无记录' if intervals is None else ', '.join(f'{a:g}–{b:g}' for a,b in intervals) or '无有效区间'

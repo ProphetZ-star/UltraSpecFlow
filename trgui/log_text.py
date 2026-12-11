@@ -39,6 +39,9 @@ _RULES = [
     (r"Scaled by (.+) → (.*)", r"信号乘以 \1，单位变为 \2"),
     (r"Axis converted to photon energy \(eV\) with the λ²/hc Jacobian \(values are a density per eV\)", "光谱轴转换为 eV，已乘以 λ²/hc，信号为每 eV 的谱密度"),
     (r"Axis converted to photon energy \(eV\); values unchanged \(per channel, not a spectral density\)", "光谱轴转换为 eV，保留每通道信号值"),
+    (r"Jacobian condition number (.+): the lifetime errors may be unreliable", r"Jacobian 条件数 \1，寿命误差可能不可靠"),
+    (r"Two adjacent lifetimes are within a factor 1\.5: compare with a fit with one component fewer",
+     "相邻寿命比小于 1.5，请与少一个分量的拟合比较"),
     (r"(\w+): skipped \(not for (.+)\)", lambda m: f"{STEPS[m[1]].title if m[1] in STEPS else m[1]}不适用于 {m[2]}，已跳过"),
 ]
 

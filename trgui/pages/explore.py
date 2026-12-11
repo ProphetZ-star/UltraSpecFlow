@@ -190,15 +190,16 @@ class ExplorePage(Page):
             except ValueError as exc:
                 problems.append(str(exc)); return y
 
-        for i, (w, hidden) in enumerate(self.s.pins_wl):
-            if not hidden:
+        # colours follow the chips (pin_rows, out-of-range pins included), so a chip and its curve match
+        for i, (pin, w, valid) in enumerate(self.s.pin_rows('wl')):
+            if valid and not pin['hidden']:
                 k = kinetics(self.ds, w, dwl)
                 self.kin.line(k['t'], norm(k['t'], k['y'], t_c), style.PIN_COLORS[i % len(style.PIN_COLORS)], 1.5)
         if not any(abs(w - wl_c) <= max(dwl, 1e-9) for w, _ in self.s.pins_wl):
             k = kinetics(self.ds, wl_c, dwl)
             self.kin.line(k['t'], norm(k['t'], k['y'], t_c), style.TEXT, 1.0, dash=True)
-        for i, (t, hidden) in enumerate(self.s.pins_t):
-            if not hidden:
+        for i, (pin, t, valid) in enumerate(self.s.pin_rows('t')):
+            if valid and not pin['hidden']:
                 sp = spectrum(self.ds, t, dt)
                 self.spec.line(sp['wl'], norm(sp['wl'], sp['y'], wl_c), style.PIN_COLORS[i % len(style.PIN_COLORS)], 1.5)
         if not any(abs(t - t_c) <= max(abs(t_c) * dt, 1e-9) for t, _ in self.s.pins_t):

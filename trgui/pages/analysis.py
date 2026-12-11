@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QHBoxLayout, QHeaderView, QLineEdit, QSpinBox, QS
 from trcore.globalfit import svd
 
 from .. import style
+from ..log_text import log_text
 from ..plotting import CurvePlot, MapView, styled_plot
 from ..widgets import (Card, Segmented, button, checkbox, field, fmt, hbox, hr, label, parse_float, parse_floats, sec)
 from .base import Page, Switch
@@ -280,7 +281,7 @@ class AnalysisPage(Page):
             extra += ' · 各起点残差平方和 ' + ', '.join(fmt(row['rss'], 4) for row in trials)
         self.stats.setText(f't₀ = {fmt(r.t0, 4)} · FWHM = {fmt(r.fwhm, 3)} · rms {fmt(r.rms, 3)} · '
                            f'{r.points_used} 点 · {r.rows.sum()} 行 / {r.cols_used} 列 · 覆盖 {r.coverage:.1%}{extra}')
-        self.warn.setText('\n'.join('⚠ ' + w for w in r.warnings)); self.warn.setVisible(bool(r.warnings))
+        self.warn.setText('\n'.join('⚠ ' + log_text(w) for w in r.warnings)); self.warn.setVisible(bool(r.warnings))
 
     # ---- actions ----------------------------------------------------------------------------------------------
     def run(self):

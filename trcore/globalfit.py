@@ -172,7 +172,7 @@ def global_fit(ds: Dataset, k: int = 2, model: str = 'parallel', taus=None, tau_
         return ((fit - Z) * W)[W > 0]
 
     if not isinstance(starts, int) or not 1 <= starts <= 5:
-        raise ValueError('起点数须为 1 至 5')
+        raise ValueError('starts must be 1 to 5')
     candidates = [x0]
     if starts > 1:
         rng = np.random.default_rng(20261211)
@@ -209,9 +209,9 @@ def global_fit(ds: Dataset, k: int = 2, model: str = 'parallel', taus=None, tau_
     finite = [x for x in ts if np.isfinite(x)]
     condition = float(np.linalg.cond(res.jac)) if k > 1 else None
     if condition is not None and condition > 1e8:
-        warnings.append(f"Jacobian 条件数 {condition:.2g}，寿命误差可能不可靠")
+        warnings.append(f'Jacobian condition number {condition:.2g}: the lifetime errors may be unreliable')
     if any(b_ / a_ < 1.5 for a_, b_ in zip(finite, finite[1:])):
-        warnings.append('相邻寿命比小于 1.5，请比较减少一个分量的结果')
+        warnings.append('Two adjacent lifetimes are within a factor 1.5: compare with a fit with one component fewer')
     if ds.meta.get('denoised'):
         warnings.append(f'Fitted after {ds.meta["denoised"]} denoising: the residual map and errors are not those of '
                         'the measurement; fit the recipe without the SVD step')
