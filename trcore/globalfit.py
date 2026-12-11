@@ -35,7 +35,7 @@ def svd(ds: Dataset, n: int = 10) -> dict:
     for i in range(n):
         if vt[i][np.argmax(np.abs(vt[i]))] < 0:
             u[:, i] *= -1; vt[i] *= -1
-    return dict(s=s, t=ds.t[rows], wl=ds.wl[cols], u=u[:, :n], v=vt[:n], rows=rows, cols=cols)
+    return dict(s=s, t=ds.t[rows], wl=ds.wl[cols], u=u[:, :n], v=vt[:n], rows=rows, cols=cols, coverage=float(rows.sum()*cols.sum()/ds.z.size))
 
 
 def _finite_block(z):
@@ -91,13 +91,25 @@ class GlobalResult:
     settings: dict
     warnings: list = field(default_factory=list)
 
+    @property
+    def rows(self):
+        return np.isfinite(self.fitted).any(axis=1)
+
+    @property
+    def cols(self):
+        return np.isfinite(self.fitted).any(axis=0)
+
+    @property
+    def coverage(self):
+        return self.points_used / self.fitted.size
+
     def spectra(self):
         return self.eas if self.model == 'sequential' and self.eas is not None else self.das
 
 
 def global_fit(ds: Dataset, k: int = 2, model: str = 'parallel', taus=None, tau_bounds=None, fwhm: float = 0.1,
                fit_fwhm: bool = False, t0: float = 0.0, fit_t0: bool = True, infinite_last: bool = False,
-               t_range=None, refine_chirp: int = 0, chirp_reference: float | None = None) -> GlobalResult:
+               t_range=None, refine_chirp: int = 0, chirp_reference: float | None = None, starts: int = 1) -> GlobalResult:
     """taus: initial lifetimes (k, or k−1 with infinite_last); tau_bounds: [(lo, hi), …] per lifetime.
     t_range is in physical time. refine_chirp: order of the fitted correction to t0(λ) (0 = none, 1–3)."""
     if model not in ('parallel', 'sequential'):
@@ -159,7 +171,21 @@ def global_fit(ds: Dataset, k: int = 2, model: str = 'parallel', taus=None, tau_
         *_, fit = solve(p)
         return ((fit - Z) * W)[W > 0]
 
-    res = least_squares(resid, x0, bounds=(lo, hi), x_scale='jac', max_nfev=2000)
+    if not isinstance(starts, int) or not 1 <= starts <= 5:
+        raise ValueError('起点数须为 1 至 5')
+    candidates = [x0]
+    if starts > 1:
+        rng = np.random.default_rng(20261211)
+        for _ in range(starts-1):
+            seed = x0.copy()
+            seed[:n_fit] = np.clip(seed[:n_fit] + rng.uniform(-np.log(10), np.log(10), n_fit),
+                                   np.asarray(lo[:n_fit])+1e-9, np.asarray(hi[:n_fit])-1e-9)
+            candidates.append(seed)
+    trials = [least_squares(resid, seed, bounds=(lo, hi), x_scale='jac', max_nfev=2000) for seed in candidates]
+    res = min(trials, key=lambda trial: (not trial.success, trial.cost))
+    stability = [dict(initial=np.exp(seed[:n_fit]).tolist(), taus=sorted(np.exp(trial.x[:n_fit]).tolist()),
+                      rss=float(2*trial.cost), converged=bool(trial.success)) for seed, trial in zip(candidates, trials)]
+
     ts, tz, fw, shift, A, fit = solve(res.x)
     order = np.argsort(ts)
     ts = [ts[i] for i in order]; A = A[:, order]
@@ -181,8 +207,11 @@ def global_fit(ds: Dataset, k: int = 2, model: str = 'parallel', taus=None, tau_
     if np.any(res.active_mask != 0):
         warnings.append('A parameter is at its bound: ' + ', '.join(names[i] for i in np.flatnonzero(res.active_mask)))
     finite = [x for x in ts if np.isfinite(x)]
-    if any(b_ / a_ < 1.3 for a_, b_ in zip(finite, finite[1:])):
-        warnings.append('Two lifetimes are within 30 %: consider one component fewer')
+    condition = float(np.linalg.cond(res.jac)) if k > 1 else None
+    if condition is not None and condition > 1e8:
+        warnings.append(f"Jacobian 条件数 {condition:.2g}，寿命误差可能不可靠")
+    if any(b_ / a_ < 1.5 for a_, b_ in zip(finite, finite[1:])):
+        warnings.append('相邻寿命比小于 1.5，请比较减少一个分量的结果')
     if ds.meta.get('denoised'):
         warnings.append(f'Fitted after {ds.meta["denoised"]} denoising: the residual map and errors are not those of '
                         'the measurement; fit the recipe without the SVD step')
@@ -212,5 +241,6 @@ def global_fit(ds: Dataset, k: int = 2, model: str = 'parallel', taus=None, tau_
                         points_used=npts, cols_used=int(cols.sum()),
                         settings=dict(k=k, model=model, fwhm=fwhm, fit_fwhm=fit_fwhm, t0=t0, fit_t0=fit_t0,
                                       infinite_last=infinite_last, t_range=t_range, refine_chirp=m,
+                                      starts=starts, trials=stability, jacobian_condition=condition,
                                       chirp_reference=ref, chirp_correction=chirp_coef, t_shift=shift_full),
                         warnings=warnings)
