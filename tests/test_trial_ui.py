@@ -121,3 +121,22 @@ def test_full_frame(ui):
     for plot in (e.map.plot, e.kin.getPlotItem(), w.pages['ana'].p_s.getPlotItem()):
         assert plot.vb.borderRect.pen().widthF() == 1
         assert not plot.getAxis('top').isVisible()
+
+
+def test_context_pin_and_restore(ui):
+    from PySide6.QtCore import QPointF
+    from PySide6.QtWidgets import QMenu
+    app, w, e, _ = ui
+    w.s.entry.pins.clear()
+    menu = QMenu()
+    e.map.plot.context_actions(menu, QPointF(540, float(e.map.scale.fwd(8))))
+    for action in menu.actions():
+        action.trigger()
+    app.processEvents()
+    assert w.s.pins_wl == [(550, False)] and w.s.pins_t == [(10, False)]
+    for plot in (e.map.plot, e.kin.getPlotItem()):
+        plot.reset_view()
+        old = plot.vb.viewRange()
+        plot.vb.scaleBy((.3, .3))
+        plot.reset_view()
+        np.testing.assert_allclose(old, plot.vb.viewRange())

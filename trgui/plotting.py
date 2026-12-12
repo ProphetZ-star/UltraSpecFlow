@@ -9,7 +9,7 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QVBoxLayout, QWidget
+from PySide6.QtWidgets import QMenu, QVBoxLayout, QWidget
 
 from . import style
 
@@ -180,6 +180,23 @@ def styled_plot(plot: pg.PlotItem, x_title='', y_title=''):
     plot.getAxis('bottom').setLabel(x_title, color=style.TEXT_2, **{'font-size': '8pt'})
     plot.getAxis('left').setLabel(y_title, color=style.TEXT_2, **{'font-size': '8pt'})
     plot.setMenuEnabled(False)
+    plot.hideButtons()
+    plot.reset_view = lambda: plot.vb.autoRange()
+    plot.context_actions = None
+
+    def menu_at(ev):
+        if ev.button() != Qt.RightButton or not plot.vb.sceneBoundingRect().contains(ev.scenePos()):
+            return
+        menu = QMenu(plot.getViewWidget())
+        menu.setAttribute(Qt.WA_DeleteOnClose)
+        if plot.context_actions:
+            plot.context_actions(menu, plot.vb.mapSceneToView(ev.scenePos()))
+            menu.addSeparator()
+        menu.addAction('还原默认显示', plot.reset_view)
+        menu.popup(ev.screenPos().toPoint() if hasattr(ev.screenPos(), 'toPoint') else ev.screenPos())
+        ev.accept()
+
+    plot.scene().sigMouseClicked.connect(menu_at)
     return plot
 
 
@@ -206,6 +223,7 @@ class MapView(QWidget):
         self.plot = styled_plot(self.glw.addPlot(row=0, col=0, axisItems={'left': self.axis}))
         self.plot.setMouseEnabled(x=True, y=True)
         self.split = split_marker(self.plot, 0)
+        self.plot.reset_view = self.restore_view
         self.image = pg.ImageItem()
         self.plot.addItem(self.image)
         self.bar = None

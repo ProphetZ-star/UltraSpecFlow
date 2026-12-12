@@ -30,6 +30,7 @@ class ExplorePage(Page):
         self.map_card = Card('二维图')
         self.map_btn = self.map_card.add_head(button('加入出图', 'small', self.add_map))
         self.map = MapView(); self.map.clicked.connect(self.cursor_to)
+        self.map.plot.context_actions = self._map_menu
         self.map_card.add(self.map)
         content.addWidget(self.map_card)
 
@@ -261,6 +262,18 @@ class ExplorePage(Page):
         self.cur_error.hide()
         self.s.cursor = self._snap(wl, t)
         self.redraw_curves()
+
+    def _map_menu(self, menu, point):
+        if self.ds is None:
+            return
+        wl, t = self._snap(point.x(), float(self.map.scale.inv(point.y())))
+        for key, symbol, value, unit in [('wl', 'λ', wl, self.ds.wl_unit), ('t', 't', t, self.ds.t_unit)]:
+            title = f'{symbol} · {value:.6g} {unit}'
+            menu.addAction('钉住此 ' + title, lambda checked=False, a=key, v=value: self.s.pin(a, v))
+            for i, (_, pos, valid) in enumerate(self.s.pin_rows(key)):
+                if valid and abs(pos-value) < 1e-9:
+                    menu.addAction('移除 ' + title,
+                                   lambda checked=False, a=key, n=i: self.s.edit_pin(a, n, remove=True))
 
     def pin(self, axis):
         wl, t = self.s.cursor
