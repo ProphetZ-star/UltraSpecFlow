@@ -1,9 +1,13 @@
 """Interaction checks for the resizable work area and localized results."""
 import csv
+import json
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from PySide6.QtCore import QPointF, Qt, QThreadPool
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QLineEdit
 
 from trgui.app import make_app
 from trgui.mainwindow import MainWindow
@@ -111,6 +115,7 @@ def test_series_display_and_csv(workspace, tmp_path):
     g.mode.setCurrentIndex(1)
     g.run()
     flush()
+    assert json.loads(g.details.toolTip()) == g.source.currentData()
     col = g.headers.index('center1 (nm)')
     assert '峰位' in g.table.horizontalHeaderItem(col).text()
     g.write_csv(tmp_path/'series.csv')
@@ -120,3 +125,58 @@ def test_series_display_and_csv(workspace, tmp_path):
     for i, value in enumerate(g.values[0][col:], col):
         assert g.table.item(0, i).text() == f'{value:.4g}'
         assert g.table.item(0, i).toolTip() == first[i] == str(value)
+
+
+def test_global_residual_hover_shows_value_and_unit(workspace, monkeypatch):
+    w, flush = workspace
+    w.show_page('ana')
+    flush()
+    page = w.pages['ana']
+    ds = w.s.fit_dataset(page.skip_svd.isChecked())
+    # Only the residual map needs data here, not a numerically fitted lifetime table.
+    monkeypatch.setattr(page, '_fill_taus', lambda result, data: None)
+    page.result = SimpleNamespace(t=ds.t, wl=ds.wl, residual=np.full(ds.z.shape, -0.125),
+                                  rms=0.125, taus=[])
+    page.result_key = page._key()
+    page.tscale.setValue('linear')
+    page.view.buttons['resid'].click()
+    flush()
+    view = page.p_resid
+    view._hover((view.plot.vb.mapViewToScene(QPointF(500, 0)),))
+    message = w.statusBar().currentMessage()
+    assert '残差' in message and f'-0.125 {ds.signal.unit}' in message
+
+
+@pytest.mark.parametrize('mode,runner,param,key', [
+    ('kinetics', 'run_fit', 'A1', Qt.Key_Return),
+    ('peaks', 'run_peaks', 'amp1', Qt.Key_Enter),
+])
+def test_fit_shortcut_commits_open_editor(workspace, monkeypatch, mode, runner, param, key):
+    w, flush = workspace
+    fit = w.pages['fit']
+    fit.mode.setValue(mode)
+    w.show_page('fit')
+    flush()
+    page = fit.peak if mode == 'peaks' else fit
+    table = page.table
+    row = (page.names.index(param) if mode == 'peaks' else
+           next(i for i in range(table.rowCount()) if table.item(i, 0).data(Qt.UserRole) == param))
+
+    # Capture the actual fit worker's input, before a later focus change could mask the bug.
+    submitted = []
+    monkeypatch.setattr(w.s, runner, lambda ds, settings: settings)
+    monkeypatch.setattr(w.s, 'run_async', lambda label, fn, *args, **kwargs: submitted.append(fn()))
+    cell = table.item(row, 1)
+    table.setCurrentItem(cell)
+    table.editItem(cell)
+    flush()
+    editor = w.focusWidget()
+    assert isinstance(editor, QLineEdit) and table.viewport().isAncestorOf(editor)
+    editor.selectAll()
+    QTest.keyClicks(editor, '0.123')
+    assert cell.text() != '0.123'
+    QTest.keyClick(editor, key, Qt.ControlModifier)
+    flush()
+    assert len(submitted) == 1
+    assert submitted[0]['initial'][param] == pytest.approx(0.123)
+    assert table.item(row, 1).text() == '0.123'

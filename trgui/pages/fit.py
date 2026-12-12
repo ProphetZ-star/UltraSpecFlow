@@ -17,7 +17,7 @@ from trcore.slices import kinetics
 from .. import style
 from ..widgets import mark_input
 from ..log_text import log_text
-from ..plotting import CurvePlot
+from ..plotting import CurvePlot, spectral_title
 from ..widgets import (Card, Segmented, button, checkbox, field, fmt, hbox, hr, label, parse_float, sec)
 from .base import Page, Switch
 from .peaks import PeakPage
@@ -52,6 +52,7 @@ class FitPage(Page):
         self.fig_btn = self.curve_card.add_head(button('加入出图', 'small', self.add_figure))
         self.curve = CurvePlot(time_axis=True)
         self.resid = CurvePlot(time_axis=True)
+        self.resid.setMinimumHeight(98)
         self.resid.setMaximumHeight(150)
         self.resid.setXLink(self.curve)
         self.curve.getPlotItem().getAxis('bottom').setStyle(showValues=False)  # the residual plot carries the time ticks
@@ -130,7 +131,7 @@ class FitPage(Page):
         p = self.panel
         p.add(sec('曲线'))
         self.center_wl = QLineEdit(); self.half = QLineEdit('2')
-        self.wl_field = field('中心 λ', self.center_wl)
+        self.wl_field = field('中心位置', self.center_wl)
         p.add(hbox(self.wl_field, field('半宽 ±', self.half)))
         self.unit_note = p.add(label('', 'warn', wrap=True))
         self.unit_note.hide()
@@ -323,7 +324,7 @@ class FitPage(Page):
     def _load_entry(self):
         e = self.s.entry
         ds = self.s.fit_dataset(self.skip_svd.isChecked())
-        self.wl_field.findChild(type(label(''))).setText(f'中心 λ ({ds.wl_unit})')
+        self.wl_field.findChild(type(label(''))).setText(f'中心{spectral_title(ds.wl_unit)}')
         previous, self._unit = self._unit, ds.wl_unit
         handed, self.s.fit_center = self.s.fit_center, None
         refit = False

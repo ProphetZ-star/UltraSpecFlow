@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QHBoxLayout, QHeaderView, QLineEdit, QSpinBox, QS
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from trcore.globalfit import svd
+from trcore.model import Signal
 
 from .. import style
 from ..log_text import log_text
@@ -227,7 +228,7 @@ class AnalysisPage(Page):
             self.view_card.setTitle(f'浓度 · {"顺序" if r.model == "sequential" else "平行"}模型{note}')
         else:
             view = SimpleNamespace(t=r.t, wl=r.wl, z=r.residual, kind='TA', wl_unit=ds.wl_unit, t_unit=ds.t_unit,
-                                   signal=SimpleNamespace(label=f'残差 ({ds.signal.unit})'))
+                                   signal=Signal('残差', ds.signal.unit))
             self.p_resid.set_data(view)
             self.view_card.setTitle(f'均方根残差 {fmt(r.rms, 3)}（各列物理时间，未按啁啾对齐）{note}')
 

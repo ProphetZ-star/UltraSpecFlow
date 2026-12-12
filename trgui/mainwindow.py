@@ -63,7 +63,7 @@ class MainWindow(QMainWindow):
         self._menus()
         self._status()
         pre = self.pages['pre']
-        for view in (pre.g_map, pre.c_map, self.pages['explore'].map):
+        for view in (pre.g_map, pre.c_map, self.pages['explore'].map, self.pages['ana'].p_resid):
             view.hovered.connect(lambda text: self.statusBar().showMessage(text, 1800))
 
         for sig in (self.s.entriesChanged, self.s.currentChanged, self.s.recipeChanged, self.s.pinsChanged,
@@ -125,7 +125,13 @@ class MainWindow(QMainWindow):
         if self.current == 'pre':
             button = page.apply_btn
         elif self.current == 'fit':
-            button = page.peak.go if page.mode.value() == 'peaks' else page.go
+            fit = page.peak if page.mode.value() == 'peaks' else page
+            # A shortcut bypasses the focus change caused by clicking the button.
+            # Let the table delegate commit the editor before run() reads settings.
+            editor = self.focusWidget()
+            if editor is not None and fit.table.viewport().isAncestorOf(editor):
+                fit.table.setFocus(Qt.ShortcutFocusReason)
+            button = fit.go
         elif self.current == 'ana' and page.sub.value() == 'global':
             button = page.go
         else:

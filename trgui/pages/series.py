@@ -191,7 +191,8 @@ class SeriesPage(Page):
 
     def describe(self):
         settings = self.source.currentData()
-        self.source.setToolTip(self.source.currentText())
+        details = json.dumps(settings, ensure_ascii=False, indent=1) if settings else ''
+        self.source.setToolTip(f'{self.source.currentText()}\n{details}' if settings else '')
         self.run_btn.setEnabled(bool(settings) and not self.running)
         if not settings:
             text = '先在拟合页完成一次对应类型的拟合，再回到这里。'
@@ -205,7 +206,7 @@ class SeriesPage(Page):
             text = (f'{settings["delay"]:g} ps  ·  {shape} × {settings.get("n", 1)}'
                     '。多峰按原编号显示，请核对峰序。')
         self.details.setText(text)
-        self.details.setToolTip(text)
+        self.details.setToolTip(details or text)
 
     def busy(self, state):
         self.running = state

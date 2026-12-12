@@ -92,8 +92,8 @@ class ExplorePage(Page):
         p.add(hr())
         p.add(sec('切片'))
         self.dwl = QLineEdit('2'); self.dt = QLineEdit('5')
-        self.dwl_field = field('Δλ（±）', self.dwl)
-        p.add(hbox(self.dwl_field, field('Δt（± %）', self.dt)))
+        self.dwl_field = field('光谱轴（±）', self.dwl)
+        p.add(hbox(self.dwl_field, field('延时（± %）', self.dt)))
         for w in (self.dwl, self.dt):
             w.editingFinished.connect(self.redraw_curves)
         p.add(label('时间轴'))
