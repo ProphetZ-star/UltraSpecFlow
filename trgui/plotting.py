@@ -170,16 +170,31 @@ def resample(t, wl, z, scale: TimeScale, nrows=360):
     return rows, QRectF(wg[0] - half, yg[0] - hy, wg[-1] - wg[0] + 2 * half, yg[-1] - yg[0] + 2 * hy)
 
 
+def _single_frame(view):
+    # ViewBox.setBorder paints both the view and its foreground rect. Use just
+    # the foreground so the image cannot cover the frame.
+    view.borderRect.setPen(pg.mkPen('#9aa3af', width=1))
+
+    def align():
+        # Stay inside the ViewBox clip, including at fractional Windows scaling.
+        view.borderRect.setRect(view.rect().adjusted(.5, .5, -.5, -.5))
+
+    view.sigResized.connect(align)
+    align()
+
+
 def styled_plot(plot: pg.PlotItem, x_title='', y_title=''):
     plot.showGrid(x=False, y=False)
-    plot.vb.setBorder(pg.mkPen('#9aa3af', width=1))
+    _single_frame(plot.vb)
     left, top, right, bottom = plot.layout.getContentsMargins()
     plot.layout.setContentsMargins(left, max(top, 7), right, bottom)   # the top tick label must not be cut
     font = QFont(style.FONT, 8)
     for side in ('left', 'bottom'):
         ax = plot.getAxis(side)
         ax.setStyle(tickFont=font, tickLength=-4)
-        ax.setPen(pg.mkPen('#9aa3af')); ax.setTextPen(pg.mkPen(style.TEXT_2))
+        ax.setPen(pg.mkPen(None))
+        ax.setTickPen(pg.mkPen('#9aa3af'))
+        ax.setTextPen(pg.mkPen(style.TEXT_2))
         ax.enableAutoSIPrefix(False)
     plot.getAxis('bottom').setLabel(x_title, color=style.TEXT_2, **{'font-size': '8pt'})
     plot.getAxis('left').setLabel(y_title, color=style.TEXT_2, **{'font-size': '8pt'})
@@ -269,7 +284,15 @@ class MapView(QWidget):
         if self.bar is None:
             self.bar = pg.ColorBarItem(values=lv, colorMap=cmap, interactive=False, width=12)
             self.bar.setImageItem(self.image, insert_in=self.plot)
-            self.bar.getAxis('right').setStyle(tickFont=QFont(style.FONT, 8))
+            # Put the outline on the gradient's own rectangle instead of four
+            # independently rounded AxisItems outside it.
+            for side in ('left', 'top', 'bottom'):
+                self.bar.hideAxis(side)
+            axis = self.bar.getAxis('right')
+            axis.setTickPen(pg.mkPen('#9aa3af'))
+            axis.setPen(pg.mkPen(None))
+            axis.setStyle(tickFont=QFont(style.FONT, 8))
+            _single_frame(self.bar.vb)
         else:
             self.bar.setColorMap(cmap); self.bar.setLevels(lv)
         self.image.setLevels(lv)

@@ -64,7 +64,7 @@ class SeriesPage(Page):
         split = QSplitter(Qt.Vertical)
         self.plot = pg.PlotWidget()
         styled_plot(self.plot.getPlotItem())
-        self.legend = self.plot.addLegend()
+        self.legend = self.plot.addLegend(frame=False)
         split.addWidget(self.plot)
         self.table = QTableWidget()
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)

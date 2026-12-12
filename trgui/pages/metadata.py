@@ -58,6 +58,19 @@ def resolve(rows, choice):
     return out
 
 
+def show_recommendation(combo, axes):
+    """Keep automatic mode selected by key even as its visible result changes."""
+    titles = [AXES[a][1] + '系列' if a else '不分系列' for a in dict.fromkeys(axes)]
+    summary = '、'.join(titles)
+    if len(titles) > 2:
+        summary = f'{len(titles)} 种结果（逐文件查看）'
+    index = combo.findData('auto')
+    combo.setItemText(index, '自动推荐' + ('：' + summary if summary else ''))
+    details = '，'.join(f'{name} {axes.count(a)} 份' for a, name in zip(dict.fromkeys(axes), titles))
+    combo.setItemData(index, details, Qt.ToolTipRole)
+    combo.setToolTip(details if combo.currentData() == 'auto' else combo.currentText())
+
+
 class MetadataDialog(QDialog):
     def __init__(self, parent, rows, choice='auto'):
         super().__init__(parent)
@@ -166,6 +179,7 @@ class MetadataDialog(QDialog):
     def preview(self):
         self.nm_line.setVisible(any(r['candidates'] for r in self.rows))
         self.table.setColumnHidden(2, not any(self.hint(r) for r in self.rows))
+        show_recommendation(self.choice, resolve(self.rows, "auto"))
         self.axes = resolve(self.rows, self.choice.currentData())
         self.table.blockSignals(True)
         for i, a in enumerate(self.axes):

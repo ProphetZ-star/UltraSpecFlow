@@ -27,10 +27,17 @@ from trcore.slices import spectrum
 from trcore.fit import fit_rounds
 from trcore.globalfit import global_fit
 from trcore.io import load
-from trcore.io.matrix import read_irf
+from trcore.io.matrix import read_irf, matrix_units
+from trcore.io.kerr_h5 import kerr_units
 from trcore.project import Project, Entry
 from trcore.slices import window_mask
 from trcore.steps import Recipe, STEPS
+
+def source_units(path, importer, orientation, time, spectral):
+    if importer == 'kerr_h5':
+        return kerr_units(path)
+    return matrix_units(path, orientation, time, spectral)
+
 
 DEFAULT_TEMPLATES = {
     'TA-默认': Recipe(name='TA-默认').add('select_rounds', min_correlation=0.9).add('subtract_pre_t0', t_max=-0.5),

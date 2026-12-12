@@ -244,8 +244,7 @@ class Chip(QFrame):
     def __init__(self, value: float, text: str, color: str, hidden: bool):
         super().__init__()
         self.value = value
-        self.setStyleSheet(f'QFrame {{ background: #ffffff; border: 1px solid {style.LINE}; border-radius: 11px; }}'
-                           'QLabel { border: 0; background: transparent; }')
+        self.setStyleSheet('QFrame { background: transparent; border: 0; }')
         lay = QHBoxLayout(self); lay.setContentsMargins(8, 1, 3, 1); lay.setSpacing(5)
         dot = QLabel('●'); dot.setStyleSheet(f'color: {color}; font-size: 9pt;')
         txt = QLabel(text)
@@ -273,10 +272,13 @@ class PinLegend(QScrollArea):
         self.expanded = True
         self.setWidgetResizable(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.setStyleSheet('QScrollArea {border:0; background:rgba(255,255,255,220)}')
+        self.setFrameShape(QFrame.NoFrame)
+        self.setStyleSheet('QScrollArea { border: 0; background: transparent; }')
+        self.viewport().setAutoFillBackground(False)
         body = QWidget()
         body.setStyleSheet('background:transparent')
         self.setWidget(body)
+        body.setAutoFillBackground(False)
         self.lay = QVBoxLayout(body)
         self.lay.setContentsMargins(2, 1, 2, 1)
         self.lay.setSpacing(1)

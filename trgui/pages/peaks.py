@@ -26,7 +26,7 @@ class PeakPage(Page):
         self.resid.setMinimumHeight(98)
         self.resid.setMaximumHeight(145)
         self.curve.getPlotItem().getAxis('bottom').setStyle(showValues=False)
-        self.legend = self.curve.getPlotItem().addLegend(offset=(-8, 8), colCount=2, brush=(255,255,255,218))
+        self.legend = self.curve.getPlotItem().addLegend(offset=(-8, 8), colCount=2, frame=False)
         self.card.add(self.curve, 3)
         self.card.add(self.resid, 1)
         content.addWidget(self.card)

@@ -12,8 +12,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QFrame
                                QLineEdit, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from trcore.io import load, importer_for
-from ..session import AXES, FIELDS, convert, display, parse_name, point
-from .metadata import CHOICES, MetadataDialog, bare_mode, field_label, filename_prefs, resolve
+from ..session import source_units, AXES, FIELDS, convert, display, parse_name, point
+from .metadata import CHOICES, MetadataDialog, bare_mode, field_label, filename_prefs, resolve, show_recommendation
 
 from .. import style
 from ..plotting import MapView
@@ -49,6 +49,57 @@ class DropZone(QFrame):
         self.on_files([u.toLocalFile() for u in e.mimeData().urls() if u.toLocalFile()])
 
 
+class QueueHeader(QHeaderView):
+    # Drag the shared edge, leaving both outside edges of the queue in place.
+    def __init__(self, table):
+        super().__init__(Qt.Horizontal, table)
+        self.drag = None
+        self.setMouseTracking(True)
+        self.setStyleSheet('QHeaderView::section:!last {border-right: 1px solid #ced6e1;}')
+        self.setToolTip('拖动表头分隔线调整相邻列宽')
+
+    def edge(self, x):
+        for i in range(self.count() - 1):
+            if abs(x - self.sectionViewportPosition(i + 1)) <= 7:
+                return i
+        return None
+
+    def mousePressEvent(self, event):
+        x = event.position().x()
+        i = self.edge(x)
+        if event.button() == Qt.LeftButton and i is not None:
+            self.drag = (i, x, self.sectionSize(i), self.sectionSize(i + 1))
+            event.accept()
+            return
+        if x < self.sectionViewportPosition(self.count() - 1) + self.sectionSize(self.count() - 1) - 7:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        x = event.position().x()
+        if self.drag is not None:
+            i, start, left, right = self.drag
+            limit = self.minimumSectionSize()
+            shift = max(limit - left, min(right - limit, round(x - start)))
+            # Shrink first so that Qt never needs a transient scrollbar.
+            pair = [(i, left + shift), (i + 1, right - shift)]
+            for column, width in sorted(pair, key=lambda p: p[1] - self.sectionSize(p[0])):
+                self.resizeSection(column, width)
+            return
+        self.viewport().setCursor(Qt.SplitHCursor if self.edge(x) is not None else Qt.ArrowCursor)
+
+    def mouseReleaseEvent(self, event):
+        if self.drag is not None:
+            self.drag = None
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if self.edge(event.position().x()) is None:
+            return
+        self.mousePressEvent(event)
+
+
 class ImportPage(Page):
     title = '导入'
     needs_data = False
@@ -70,13 +121,15 @@ class ImportPage(Page):
                     button('清空队列', 'small', self.clear_queue), margins=(10, 6, 8, 4))
         self.queue.add(head, 0)
         self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeader(QueueHeader(self.table))
         self.table.setHorizontalHeaderLabels(['文件', '识别', '通量 (µJ cm⁻²)', '温度 (K)', '状态'])
+        self.table.horizontalHeaderItem(1).setToolTip('时间 / 光谱轴。* 表示文件未注明，使用假定单位。')
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(23)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(QHeaderView.Interactive)
-        hh.setMinimumSectionSize(44)
+        hh.setMinimumSectionSize(56)
         for i, width in enumerate((190, 160, 104, 78, 70)):
             hh.resizeSection(i, width)
         self._file_auto = True
@@ -164,10 +217,14 @@ class ImportPage(Page):
             self.polar.addItem(t or '（不填）', t)
         p.add(hbox(field('激发 (nm)', self.excitation), field('偏振', self.polar)))
         self.series = QComboBox()
+        self.series.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         for key, text in CHOICES:
             self.series.addItem(text, key)
         p.add(field('加入系列', self.series))
         self.series.currentIndexChanged.connect(self.metadata_preview)
+        self.sample.textChanged.connect(self.metadata_preview)
+        self.excitation.textChanged.connect(self.metadata_preview)
+        self.polar.currentIndexChanged.connect(self.metadata_preview)
         self.template = QComboBox()
         p.add(field('处理链', self.template))
         p.add(button('应用到同类文件', '', self.apply_to_kind))
@@ -259,37 +316,66 @@ class ImportPage(Page):
         return [dict(r, kind=(r['fmt'] if r['fmt'] != 'auto' else importer_for(r['path']),
                               r['opts'].get('kind', 'TA'))) for r in rows]
 
+    def pending_rows(self):
+        defaults = dict(sample=self.sample.text().strip(), polarization=self.polar.currentData(),
+                        excitation_nm=convert('excitation_nm', self.excitation.text()))
+        defaults = {k: v for k, v in defaults.items() if v not in ('', None)}
+        return [dict(r, meta={**defaults, **r['meta']}) for r in self.queue_rows()]
+
     def metadata_preview(self):
         r = self._selected()
+        rows = self.queue_rows()
+        try:
+            pending = self.with_kind(self.pending_rows())
+        except ValueError:
+            pending = []
+            self.series.setItemText(self.series.findData('auto'), '自动推荐：请检查激发波长')
+        else:
+            show_recommendation(self.series, resolve(pending, 'auto'))
         if not r:
             self.pv_meta.clear()
             return
         info = '  ·  '.join(f'{field_label(k)} {display(r["meta"][k])}' for k in FIELDS if k in r['meta'])
-        rows = self.queue_rows()
-        if r in rows:
-            axis = resolve(self.with_kind(rows), self.series.currentData())[rows.index(r)]
+        if pending and r in rows:
+            axis = resolve(pending, self.series.currentData())[rows.index(r)]
             info = ('建议按' + AXES[axis][1] + '分组' if axis else '未分组') + '  ·  ' + info
         self.pv_meta.setText((info or '可在“元数据与系列”中填写实验条件') +
                              ('\n' + '，'.join(r['notes']) if r['notes'] else ''))
 
     def _manual_width(self, column, old, new):
-        if column == 0 and not getattr(self, '_resizing', False):
+        if column == 0 and not getattr(self, '_resizing', False) and self.table.horizontalHeader().drag is None:
             self._file_auto = False
 
     def _fit_file_width(self):
-        if self._file_auto:
+        if self._file_auto and not getattr(self, '_resizing', False) and self.table.horizontalHeader().drag is None:
             hh = self.table.horizontalHeader()
             rest = hh.length() - hh.sectionSize(0)
             self._resizing = True
-            hh.resizeSection(0, max(152, self.table.viewport().width() - rest))
+            available = self.table.viewport().width()
+            minimum = hh.minimumSectionSize()
+            if available >= minimum * hh.count():
+                # On a narrower window, reclaim space from the widest columns
+                # only after the file column reaches its minimum.
+                for i in sorted(range(1, hh.count()), key=hh.sectionSize, reverse=True):
+                    excess = rest + minimum - available
+                    if excess <= 0:
+                        break
+                    take = min(excess, hh.sectionSize(i) - minimum)
+                    hh.resizeSection(i, hh.sectionSize(i) - take)
+                    rest -= take
+                hh.resizeSection(0, available - rest)
             self._resizing = False
 
     def fill_table(self):
         self.table.blockSignals(True)
         self.table.setRowCount(len(self.rows))
+        probes = []
         for i, r in enumerate(self.rows):
-            imp = self.importer(r['path'])
-            kind = self.kind_text(r['path'])
+            key = self.unit_key(r)
+            if r.get('unit_key') != key:
+                r.update(unit_key=key, units=None, unit_error='')
+                probes.append((r, key))
+            kind = self.kind_text(r)
             cells = [Path(r['path']).name, kind, display(r['meta'].get('fluence_uJcm2')),
                      display(r['meta'].get('temperature_K')), r['status']]
             for c, text in enumerate(cells):
@@ -298,6 +384,8 @@ class ImportPage(Page):
                     it.setFlags(it.flags() & ~Qt.ItemIsEditable)
                 if c == 0:
                     it.setToolTip(r['path'])
+                if c == 1:
+                    it.setToolTip(self.unit_tip(r))
                 if c == 4:
                     color = {'就绪': style.GOOD, '已导入': style.TEXT_3}.get(r['status'], style.BAD)
                     it.setForeground(QColor(color))
@@ -306,6 +394,8 @@ class ImportPage(Page):
                 self.table.setItem(i, c, it)
         self.table.blockSignals(False)
         self._update_go()
+        if probes:
+            self.probe_units(probes)
 
     def _cell_edited(self, item):
         r = self.rows[item.row()]
@@ -347,11 +437,48 @@ class ImportPage(Page):
         f = next(r['fmt'] for r in self.rows if r['path'] == path)
         return importer_for(path) if f == 'auto' else f
 
-    def kind_text(self, path):
-        if self.importer(path) == 'kerr_h5':
-            return 'Kerr HDF5 · TRPL · ps / 文件光谱轴'
-        opts = self.options(path)
-        return '矩阵 · {} · {} / {}'.format(opts.get('kind', 'TA'), opts.get('t_unit', '自动'), opts.get('wl_unit', '自动'))
+    @staticmethod
+    def unit_key(row):
+        opts = row['opts']
+        fmt = row['fmt'] if row['fmt'] != 'auto' else importer_for(row['path'])
+        return (row['path'], fmt, opts.get('orientation', 'auto'),
+                opts.get('t_unit', 'auto'), opts.get('wl_unit', 'auto'))
+
+    @staticmethod
+    def kind_text(row):
+        prefix = ('Kerr HDF5 · TRPL' if row['unit_key'][1] == 'kerr_h5'
+                  else '矩阵 · ' + row['opts'].get('kind', 'TA'))
+        units = ' / '.join(row['units']) if row.get('units') else ('待核对' if row.get('unit_error') else '读取中…')
+        return prefix + ' · ' + units
+
+    def unit_tip(self, row):
+        text = self.kind_text(row)
+        if row.get('unit_error'):
+            return text + '\n' + row['unit_error']
+        return text + '\n时间 / 光谱轴。* 表示文件未注明，使用假定单位。时间导入后统一换算为 ps。'
+
+    def probe_units(self, probes):
+        def work():
+            out = []
+            for row, key in probes:
+                try:
+                    out.append((row, key, source_units(*key), ''))
+                except Exception as exc:
+                    out.append((row, key, None, str(exc)))
+            return out
+
+        def done(results):
+            indices = {id(r): i for i, r in enumerate(self.rows)}
+            for row, key, units, error in results:
+                if id(row) in indices and row.get('unit_key') == key and not row.get('units'):
+                    row.update(units=units, unit_error=error)
+                    self.update_units(indices[id(row)], row)
+        self.s.run_async('识别单位', work, done, report_failure=False)
+
+    def update_units(self, index, row):
+        item = self.table.item(index, 1)
+        item.setText(self.kind_text(row))
+        item.setToolTip(self.unit_tip(row))
 
     def options(self, path):
         return dict(next(r['opts'] for r in self.rows if r['path'] == path))
@@ -398,6 +525,7 @@ class ImportPage(Page):
             if other['status'] != '已导入' and self.importer(other['path']) == self.importer(row['path']):
                 other['opts'] = row['opts'].copy()
         self.fill_table()
+        self.metadata_preview()
 
     def _show_settings(self, row):
         opts = row['opts']
@@ -467,6 +595,8 @@ class ImportPage(Page):
             return version == self._preview_version and self._selected() is row
         def done(ds):
             if active():
+                row.update(units=ds.meta.get('source_units', (ds.t_unit, ds.wl_unit)), unit_error='')
+                self.update_units(self.rows.index(row), row)
                 units = ds.meta.get('units_detected')
                 self.pv_summary.setText(ds.summary() + f'\n信号：{ds.signal.label}'
                                         + (f'\n单位：{log_text(units)}（不对就在右侧改）' if units else ''))
@@ -495,14 +625,11 @@ class ImportPage(Page):
             return
         settings = [(r, self.importer(r['path']), self.options(r['path'])) for r in todo]
         choice = self.series.currentData()
-        defaults = dict(sample=self.sample.text().strip(), polarization=self.polar.currentData())
         try:
-            defaults['excitation_nm'] = convert('excitation_nm', self.excitation.text())
+            pending = self.pending_rows()
         except ValueError as exc:
             self.s.message.emit(str(exc))
             return
-        defaults = {k:v for k,v in defaults.items() if v not in ('', None)}
-        pending = [dict(r, meta={**defaults, **r['meta']}) for r in self.queue_rows()]
         axes = resolve(self.with_kind(pending), choice)
         prepared = {r['path']: (r['meta'], a) for r, a in zip(pending, axes)}
         tpl_choice = self.template.currentData()
@@ -556,6 +683,7 @@ class ImportPage(Page):
                 if ds is None:
                     r['status'], r['error'] = '读取失败', err
                     continue
+                r.update(units=ds.meta.get('source_units', (ds.t_unit, ds.wl_unit)), unit_error='')
                 tpl = default_template_for(imp, ds.kind) if tpl_choice == '*auto*' else tpl_choice
                 if r.get('target') is not None:
                     entry = r['target']

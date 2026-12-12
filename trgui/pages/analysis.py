@@ -210,7 +210,7 @@ class AnalysisPage(Page):
             spectra = r.spectra()
             kind = 'EAS' if spectra is r.eas and r.model == 'sequential' else 'DAS'
             self.p_spec.reset()
-            self.p_spec.getPlotItem().addLegend(offset=(-10, 10))
+            self.p_spec.getPlotItem().addLegend(offset=(-10, 10), frame=False)
             for i, sp in enumerate(spectra):
                 self.p_spec.line(r.wl, sp, colors[i % len(colors)], 1.8, name=labels[i])
             self.p_spec.getPlotItem().getAxis('bottom').setLabel(f'λ ({ds.wl_unit})')
@@ -218,7 +218,7 @@ class AnalysisPage(Page):
             self.view_card.setTitle(f'{kind} · {r.model}{note}')
         elif which == 'conc':
             self.p_conc.reset()
-            self.p_conc.getPlotItem().addLegend(offset=(-10, 10))
+            self.p_conc.getPlotItem().addLegend(offset=(-10, 10), frame=False)
             for i in range(r.concentrations.shape[1]):
                 self.p_conc.line(r.t - r.t0, r.concentrations[:, i], colors[i % len(colors)], 1.8, name=labels[i])
             self.p_conc.getPlotItem().getAxis('bottom').setLabel(f'Delay − t₀ ({ds.t_unit})')

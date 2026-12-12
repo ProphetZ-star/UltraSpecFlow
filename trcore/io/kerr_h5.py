@@ -62,6 +62,19 @@ def sha256(path, chunk=1 << 20, cancel=None) -> str:
     return h.hexdigest()
 
 
+def _wavelengths(f, pixels):
+    wl = np.asarray(f['calibration/wavelengths_nm'][:], float) if 'calibration/wavelengths_nm' in f else np.array([])
+    wl_unit = 'nm'
+    if len(wl) != pixels or not np.isfinite(wl).all():
+        wl, wl_unit = np.arange(pixels, dtype=float), 'px'
+    return wl, wl_unit
+
+
+def kerr_units(path):
+    with h5py.File(path, 'r') as f:
+        return 'ps', _wavelengths(f, f['frame/spectra'].shape[1])[1]
+
+
 def read_kerr(path, subtract_background: bool = False, apply_response: bool = False, exclude_saturated: bool = True,
               exclude_unstable: bool = False, position_tolerance_um: float | None = None, cancel=None) -> Dataset:
     """subtract_background / apply_response run the matching recipe steps right away (for scripts); in a
@@ -81,10 +94,7 @@ def read_kerr(path, subtract_background: bool = False, apply_response: bool = Fa
         if not exposure or exposure <= 0:
             raise ValueError(f'{path.name}: invalid exposure time')
         pixels = frame['spectra'].shape[1]
-        wl = np.asarray(f['calibration/wavelengths_nm'][:], float) if 'calibration/wavelengths_nm' in f else np.array([])
-        wl_unit = 'nm'
-        if len(wl) != pixels or not np.isfinite(wl).all():
-            wl, wl_unit = np.arange(pixels, dtype=float), 'px'
+        wl, wl_unit = _wavelengths(f, pixels)
         full_scale = _attr(f['instrument/camera'], 'full_scale') if 'instrument/camera' in f else None
 
         background = None

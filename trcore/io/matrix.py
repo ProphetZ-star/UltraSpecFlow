@@ -100,6 +100,64 @@ def read_irf(path, unit: str = 'auto'):
     return t * scale, y
 
 
+def _axis_settings(path, header, keep_cols, orientation, t_unit, wl_unit, row_count):
+    label, cells = header[0], header[1:]
+    low = label.lower()
+    if orientation == 'auto':
+        if any(w in low for w in ('delay', 'time')):
+            orientation = 'rows_are_delays'
+        elif any(w in low for w in ('wavelength', 'energy', 'wavenumber', 'nm', 'ev')):
+            orientation = 'columns_are_delays'
+        elif any(_time_scale(c) for c in cells):
+            orientation = 'columns_are_delays'
+        else:
+            orientation = 'rows_are_delays'
+    cells_kept = [cells[i] for i in keep_cols]
+    if orientation == 'columns_are_delays':
+        scales = [_time_scale(c) for c in cells_kept]
+        wl_found = _spectral_unit(label)
+    elif orientation == 'rows_are_delays':
+        scales = [_time_scale(label)] * row_count
+        wl_found = _spectral_unit(' '.join(cells_kept[:3])) or _spectral_unit(re.split(r'[/\\]', label)[-1])
+    else:
+        raise ValueError("orientation must be 'auto', 'rows_are_delays' or 'columns_are_delays'")
+    given = [x for x in scales if x is not None]
+    if t_unit != 'auto':
+        if t_unit not in TIME_UNITS:
+            raise ValueError(f't_unit must be auto or one of {", ".join(TIME_UNITS)}')
+        scales = [TIME_UNITS[t_unit]] * len(scales)
+        t_note = f'times in {t_unit} (set)'
+    else:
+        if given and len(given) != len(scales):
+            raise ValueError(f'{path.name}: some delay headers carry a time unit and others not; set the time unit')
+        scales = [x if x is not None else 1.0 for x in scales]
+        t_note = 'times in ps (no unit written: assumed)' if not given else (
+            'times converted to ps per header cell' if len(set(given)) > 1 else
+            f'times ×{given[0]:g} to ps (unit from the header)')
+    unit = wl_unit if wl_unit != 'auto' else (wl_found or 'nm')
+    if unit not in ('nm', 'eV', 'cm⁻¹'):
+        raise ValueError("wl_unit must be auto, nm, eV or cm⁻¹")
+    wl_note = f'spectral axis in {unit}' + (' (assumed)' if wl_unit == 'auto' and not wl_found else '')
+    names = {1e-3: 'fs', 1.: 'ps', 1e3: 'ns', 1e6: 'µs'}
+    time = '+'.join(names[value] for value in sorted(set(scales)))
+    if t_unit == 'auto' and not given:
+        time += '*'
+    spectral = unit + ('*' if wl_unit == 'auto' and not wl_found else '')
+    return orientation, scales, unit, t_note, wl_note, (time, spectral)
+
+
+def matrix_units(path, orientation='auto', t_unit='auto', wl_unit='auto'):
+    """Read only the header, applying exactly the same choices as read_matrix."""
+    path = Path(path)
+    with path.open(encoding='utf-8-sig', errors='replace') as source:
+        line = next((s for line in source if (s := line.strip()) and s[0] not in '#;%'), '')
+    header = _split(line)
+    keep = [i for i, cell in enumerate(header[1:]) if _number(cell) is not None]
+    if not keep:
+        raise ValueError('无法从表头识别坐标')
+    return _axis_settings(path, header, keep, orientation, t_unit, wl_unit, 1)[-1]
+
+
 def read_matrix(path, kind: str = 'TA', orientation: str = 'auto', signal: Signal | None = None,
                 name: str | None = None, t_unit: str = 'auto', wl_unit: str = 'auto', cancel=None) -> Dataset:
     path = Path(path)
@@ -108,7 +166,7 @@ def read_matrix(path, kind: str = 'TA', orientation: str = 'auto', signal: Signa
     if len(lines) < 3:
         raise ValueError(f'{path.name}: needs a header row and at least two data rows')
     header = _split(lines[0])
-    label, cells = header[0], header[1:]
+    cells = header[1:]
     col_axis = [_number(c) for c in cells]
     rows = []
     for ln in lines[1:]:
@@ -129,45 +187,13 @@ def read_matrix(path, kind: str = 'TA', orientation: str = 'auto', signal: Signa
     row_axis = body[:, 0]
     z = body[:, [i + 1 for i in keep_cols]]
 
-    low = label.lower()
-    if orientation == 'auto':
-        if any(w in low for w in ('delay', 'time')):
-            orientation = 'rows_are_delays'
-        elif any(w in low for w in ('wavelength', 'energy', 'wavenumber', 'nm', 'ev')):
-            orientation = 'columns_are_delays'
-        elif any(_time_scale(c) for c in cells):
-            orientation = 'columns_are_delays'
-        else:
-            orientation = 'rows_are_delays'
-    cells_kept = [cells[i] for i in keep_cols]
+    orientation, scales, unit, t_note, wl_note, source_units = _axis_settings(
+        path, header, keep_cols, orientation, t_unit, wl_unit, len(body))
     if orientation == 'columns_are_delays':
         t, wl, z = col_axis, row_axis, z.T
-        scales = [_time_scale(c) for c in cells_kept]
-        wl_found = _spectral_unit(label)
-    elif orientation == 'rows_are_delays':
+    else:
         t, wl = row_axis, col_axis
-        scales = [_time_scale(label)] * len(t)
-        wl_found = _spectral_unit(' '.join(cells_kept[:3])) or _spectral_unit(re.split(r'[/\\]', label)[-1])
-    else:
-        raise ValueError("orientation must be 'auto', 'rows_are_delays' or 'columns_are_delays'")
-    if t_unit != 'auto':
-        if t_unit not in TIME_UNITS:
-            raise ValueError(f't_unit must be auto or one of {", ".join(TIME_UNITS)}')
-        scales = [TIME_UNITS[t_unit]] * len(t)
-        t_note = f'times in {t_unit} (set)'
-    else:
-        given = [x for x in scales if x is not None]
-        if given and len(given) != len(scales):
-            raise ValueError(f'{path.name}: some delay headers carry a time unit and others not; set the time unit')
-        scales = [x if x is not None else 1.0 for x in scales]
-        t_note = 'times in ps (no unit written: assumed)' if not given else (
-            'times converted to ps per header cell' if len(set(given)) > 1 else
-            f'times ×{given[0]:g} to ps (unit from the header)')
     t = t * np.asarray(scales, float)
-    unit = wl_unit if wl_unit != 'auto' else (wl_found or 'nm')
-    if unit not in ('nm', 'eV', 'cm⁻¹'):
-        raise ValueError("wl_unit must be auto, nm, eV or cm⁻¹")
-    wl_note = f'spectral axis in {unit}' + (' (assumed)' if wl_unit == 'auto' and not wl_found else '')
     ot, ow = np.argsort(t), np.argsort(wl)
     t, wl, z = t[ot], wl[ow], z[np.ix_(ot, ow)]
     if np.any(np.diff(t) == 0):
@@ -181,5 +207,5 @@ def read_matrix(path, kind: str = 'TA', orientation: str = 'auto', signal: Signa
             f'({orientation.replace("_", " ")}; {t_note}; {wl_note})')
     return Dataset(t=t, wl=wl, data=z[None], kind=kind, signal=sig, t_unit='ps', wl_unit=unit, name=name or path.stem,
                    meta=dict(source=str(path), source_sha256=sha256(path, cancel=cancel), importer='matrix', orientation=orientation,
-                             units_detected=f'{t_note}; {wl_note}'),
+                             source_units=source_units, units_detected=f'{t_note}; {wl_note}'),
                    log=(note,))
