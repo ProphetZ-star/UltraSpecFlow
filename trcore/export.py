@@ -71,7 +71,7 @@ RECOMMENDED = {
     ('fit', 'TA'): 'kinetics_fit', ('fit', 'TRPL'): 'decay_residuals',
     ('peaks', 'TA'): 'spectral_peak_fit', ('peaks', 'TRPL'): 'spectral_peak_fit',
     ('components', 'TA'): 'component_spectra', ('components', 'TRPL'): 'component_spectra',
-    ('series', 'TA'): 'power_law', ('series', 'TRPL'): 'power_law',
+    ('series', 'TA'): 'series_trend', ('series', 'TRPL'): 'series_trend',
 }
 
 

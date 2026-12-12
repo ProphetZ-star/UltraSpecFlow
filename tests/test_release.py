@@ -65,3 +65,10 @@ def test_legends_persist_without_touching_user_settings(tmp_path, monkeypatch):
         w.close()
         w.deleteLater()
         app.processEvents()
+
+
+def test_series_recommendations_match_figure_job(tmp_path):
+    from trcore.export import recommended_preset, series_trend
+    job = series_trend([(1, 1), (2, -1)], tmp_path, 'power', 'A1', 'mOD')
+    for kind in ('TA', 'TRPL'):
+        assert recommended_preset('series', kind) == job.preset == 'series_trend'
