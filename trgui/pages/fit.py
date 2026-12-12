@@ -18,7 +18,7 @@ from .. import style
 from ..widgets import mark_input
 from ..log_text import log_text
 from ..plotting import CurvePlot, spectral_title
-from ..widgets import (Card, Segmented, button, checkbox, field, fmt, hbox, hr, label, parse_float, sec)
+from ..widgets import (Card, Segmented, button, checkbox, field, fit_checkbox, fmt, hbox, hr, label, parse_float, sec)
 from .base import Page, Switch
 from .peaks import PeakPage
 from PySide6.QtWidgets import QStackedWidget
@@ -166,7 +166,7 @@ class FitPage(Page):
         self.irf = Segmented([('gaussian', '高斯'), ('measured', '实测'), ('none', '无')], 'gaussian')
         self.irf.changed.connect(self._irf_changed)
         p.add(self.irf)
-        self.fwhm = QLineEdit('0.1'); self.fit_fwhm = checkbox('拟合 FWHM')
+        self.fwhm = QLineEdit('0.1'); self.fit_fwhm = fit_checkbox('FWHM')
         self.fwhm_row = p.add(field('FWHM (ps)', hbox(self.fwhm, self.fit_fwhm)))
         self.irf_file = QLineEdit(); self.irf_pick = button('选择…', 'small', self._pick_irf)
         self.irf_unit = QComboBox()
@@ -174,7 +174,7 @@ class FitPage(Page):
             self.irf_unit.addItem(text, key)
         self.irf_row = p.add(field('实测 IRF 文件（两列：t, y）', hbox(self.irf_file, self.irf_pick)))
         self.irf_unit_row = p.add(field('IRF 时间单位（表头没写单位时必须选）', self.irf_unit))
-        self.t0 = QLineEdit('0'); self.fit_t0 = checkbox('拟合 t₀', True)
+        self.t0 = QLineEdit('0'); self.fit_t0 = fit_checkbox('t₀', True)
         p.add(field('t₀ (ps)', hbox(self.t0, self.fit_t0)))
         p.add(hr())
         p.add(sec('权重与数据'))

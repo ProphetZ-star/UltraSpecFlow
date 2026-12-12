@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QHeade
 from trcore import export
 
 from .. import style
+from ..plotting import spectral_title
 from ..widgets import preset_title, Card, Segmented, button, field, hbox, hr, label, sec
 from .base import Page
 
@@ -207,9 +208,11 @@ class FiguresPage(Page):
         params = f.get('params', {})
         detail = []
         if f['what'] == 'kinetics':
-            detail.append('λ = ' + ', '.join(f'{w:g}' for w in params.get('wavelengths', [])))
+            unit = params.get('wl_unit')
+            axis = spectral_title(unit) if unit else '光谱位置'
+            detail.append(axis + '  ' + ', '.join(f'{w:g}' for w in params.get('wavelengths', [])))
         if f['what'] == 'spectra':
-            detail.append('t = ' + ', '.join(f'{t:.3g}' for t in params.get('delays', [])))
+            detail.append('延时 (ps)  ' + ', '.join(f'{t:.3g}' for t in params.get('delays', [])))
         if f['what'] in ('fit', 'components'):
             detail.append('运行时按保存的设置重新拟合')
         if params.get('normalize') not in (None, 'none', False):

@@ -16,7 +16,7 @@ from trcore.model import Signal
 from .. import style
 from ..log_text import log_text
 from ..plotting import spectral_title, CurvePlot, MapView, styled_plot
-from ..widgets import (Card, Segmented, button, checkbox, field, fmt, hbox, hr, label, parse_float, parse_floats, sec)
+from ..widgets import (Card, Segmented, button, checkbox, field, fit_checkbox, fmt, hbox, hr, label, parse_float, parse_floats, sec)
 from .base import Page, Switch
 
 from .series import SeriesPage
@@ -87,7 +87,7 @@ class AnalysisPage(Page):
         self.k = QSpinBox(); self.k.setRange(1, 6); self.k.setValue(2)
         self.refine = QSpinBox(); self.refine.setRange(0, 3)
         p.add(hbox(field('分量数 k', self.k), field('啁啾修正阶数', self.refine)))
-        self.infinite = checkbox('最后一个分量寿命无限长（长寿命背景）')
+        self.infinite = checkbox('末分量寿命为 ∞（长寿命背景）', tip='将最后一个分量的寿命固定为无穷大，表示长寿命背景')
         p.add(self.infinite)
         self.multistart = checkbox('用 5 组初始寿命检验稳定性')
         p.add(self.multistart)
@@ -97,9 +97,9 @@ class AnalysisPage(Page):
                     '低阶多项式，处理链里没做啁啾时才需要。', 'quiet', wrap=True))
         p.add(hr())
         p.add(sec('仪器响应与时间'))
-        self.fwhm = QLineEdit('0.1'); self.fit_fwhm = checkbox('拟合 FWHM')
+        self.fwhm = QLineEdit('0.1'); self.fit_fwhm = fit_checkbox('FWHM')
         p.add(field('FWHM (ps)', hbox(self.fwhm, self.fit_fwhm)))
-        self.t0 = QLineEdit('0'); self.fit_t0 = checkbox('拟合 t₀', True)
+        self.t0 = QLineEdit('0'); self.fit_t0 = fit_checkbox('t₀', True)
         p.add(field('t₀ (ps)', hbox(self.t0, self.fit_t0)))
         self.t_lo = QLineEdit(); self.t_hi = QLineEdit()
         self.t_lo.setPlaceholderText('最早'); self.t_hi.setPlaceholderText('最晚')

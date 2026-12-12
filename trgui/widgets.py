@@ -496,6 +496,13 @@ class _FileInput(QWidget):
         self.edit.setText(t)
 
 
+def fit_checkbox(parameter: str, checked=False) -> QCheckBox:
+    # Identical captions keep the neighbouring parameter editors the same width.
+    box = checkbox('参与拟合', checked, tip=f'勾选后拟合 {parameter}，取消勾选则固定为输入值')
+    box.setAccessibleName(f'拟合 {parameter}')
+    return box
+
+
 def checkbox(text: str, checked=False, slot=None, tip='') -> QCheckBox:
     c = QCheckBox(text); c.setChecked(checked)
     if slot:
