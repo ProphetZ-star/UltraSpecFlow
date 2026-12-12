@@ -67,6 +67,10 @@ class Progress:
         from tkinter import ttk
         self.win = w = tk.Tk()
         w.title('UltraSpecFlow · 准备运行环境')
+        try:
+            w.iconbitmap(default=str(ROOT/'trgui/assets/UltraSpecFlow.ico'))
+        except tk.TclError:
+            pass  # A missing icon should not prevent environment repair.
         w.resizable(False, False)
         w.protocol('WM_DELETE_WINDOW', w.iconify)
         w.geometry(f'+{max(0,w.winfo_screenwidth()//2-250)}+{max(0,w.winfo_screenheight()//2-105)}')
@@ -83,7 +87,9 @@ class Progress:
 
     def step(self, text):
         self.title.config(text=text)
-        self.info.config(text='正在检查本机文件…')
+        self.installing = []
+        self.cached = set()
+        self.info.config(text='请稍候，正在处理本地文件…')
         self.reset()
         self.tick()
 
@@ -92,23 +98,64 @@ class Progress:
         self.bar.config(mode='indeterminate')
         self.bar.start(20)
 
+    @staticmethod
+    def installed_at(marker):
+        try:
+            return marker.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def begin_command(self):
+        # pip raw reports download bytes but no installation progress. INSTALLER
+        # is written after unpacking each wheel. Ignore unchanged prior installs.
+        site = ENV/'Lib/site-packages'
+        self.installing = []
+        self.markers = {}
+        for name, version in pins().items():
+            key = name.lower().replace('-', '_')
+            marker = site/f'{key}-{version}.dist-info/INSTALLER'
+            self.markers[key] = (marker, self.installed_at(marker))
+
+    def show_installation(self):
+        remaining = []
+        for name in self.installing:
+            marker, before = self.markers[name.lower().replace('-', '_')]
+            current = self.installed_at(marker)
+            if current is None or current == before:
+                remaining.append(name)
+        total = len(self.installing)
+        done = total - len(remaining)
+        self.bar.stop()
+        self.bar.config(mode='determinate', maximum=total, value=done)
+        detail = f'正在安装 {remaining[0]}' if remaining else '正在完成安装'
+        cache = f' · 缓存命中 {len(self.cached)} 项' if self.cached else ''
+        self.info.config(text=f'{detail}  ·  已写入 {done}/{total}{cache}')
+
     def tick(self, line=''):
         msg = line.strip()
         if msg.startswith(('Downloading ', 'Using cached ', 'Collecting ')):
             self.reset()
-            self.item = msg.split()[-1] if msg.startswith('Collecting') else msg.split('.whl')[0].split()[-1]
-            self.item = self.item.split('-')[0][:30]
+            token = msg.split()[2 if msg.startswith('Using') else 1].rsplit('/', 1)[-1]
+            self.item = re.split(r'==|-\d', token, maxsplit=1)[0][:30]
             size = re.search(r'\(([^)]+[kMG]?B)\)', msg)
-            self.info.config(text=('读取缓存  ' if msg.startswith('Using') else '获取  ') +
+            cached = msg.startswith('Using')
+            if cached and token.endswith('.whl'):
+                self.cached.add(token)
+            self.info.config(text=('读取缓存  ' if cached else '获取  ') +
                              self.item + ('  ' + size[1] if size else ''))
-        elif msg.startswith('Installing collected'):
-            self.step('正在安装依赖')
+        elif msg.startswith('Installing collected packages:'):
+            names = [name.strip() for name in msg.split(':', 1)[1].split(',')]
+            self.title.config(text='正在安装依赖')
+            if all(name.lower().replace('-', '_') in self.markers for name in names):
+                self.installing = names
         elif m := re.fullmatch(r'Progress (\d+) of (\d+)', msg):
             done, total = map(int, m.groups())
             if total > 1024:
                 self.bar.stop()
                 self.bar.config(mode='determinate', maximum=total, value=done)
                 self.info.config(text=f'{getattr(self,"item","下载")}   {done/1e6:.1f} / {total/1e6:.1f} MB')
+        if self.installing:
+            self.show_installation()
         self.note.config(text=f'已等待 {int(time.monotonic()-self.start)} 秒 · 请保持联网，完成后会自动打开软件。')
         self.win.update()
 
@@ -116,6 +163,7 @@ class Progress:
 def install_command(args, progress, log):
     import queue
     import threading
+    progress.begin_command()
     lines = queue.Queue()
     with subprocess.Popen([str(args[0]), '-I', '-B', '-X', 'utf8', '-u', *args[1:]], creationflags=subprocess.CREATE_NO_WINDOW,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -237,7 +285,7 @@ def main():
     except Exception as exc:
         reason = str(exc) if isinstance(exc, RuntimeError) else '请检查文件夹写入权限及 Python 3.14 安装（含 Tcl/Tk）。'
         notify(f'{reason}\n\n日志位置：{path}\n解决问题后请重新双击启动。')
-        return 1
+        return 43  # Start.vbs: already notified. Exit 1 may be an unhandled Python error.
 
 
 if __name__ == '__main__':
