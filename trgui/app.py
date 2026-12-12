@@ -4,7 +4,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import QApplication
 
 from trcore import __version__
@@ -16,7 +16,11 @@ def project_argument(args):
 
 
 def make_app(argv=None) -> QApplication:
+    if sys.platform == 'win32' and QApplication.instance() is None:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('UltraSpecFlow.Desktop')
     app = QApplication.instance() or QApplication(argv or sys.argv)
+    app.setWindowIcon(QIcon(str(Path(__file__).parent / 'assets' / 'UltraSpecFlow.ico')))
     app.setApplicationName('UltraSpecFlow')
     app.setApplicationVersion(__version__)
     app.setFont(QFont(style.FONT, 9))

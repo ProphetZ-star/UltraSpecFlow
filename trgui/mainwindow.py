@@ -69,6 +69,9 @@ class MainWindow(QMainWindow):
     def _topbar(self):
         bar = QFrame(); bar.setObjectName('topbar'); bar.setFixedHeight(46)
         lay = QHBoxLayout(bar); lay.setContentsMargins(14, 0, 14, 0); lay.setSpacing(10)
+        symbol = QLabel()
+        symbol.setPixmap(self.windowIcon().pixmap(24, 24))
+        lay.addWidget(symbol)
         name = QLabel('UltraSpecFlow'); name.setObjectName('title')
         lay.addWidget(name)
         self.project_label = label('未命名项目', 'quiet')
@@ -124,6 +127,7 @@ class MainWindow(QMainWindow):
     def about_dialog(self):
         box = QMessageBox(self)
         box.setWindowTitle('关于 UltraSpecFlow')
+        box.setIconPixmap(self.windowIcon().pixmap(56, 56))
         box.setTextFormat(Qt.RichText)
         box.setText(f'<h2>UltraSpecFlow · USF</h2>'
                     '超快光谱数据处理与分析平台<br>'
