@@ -13,11 +13,11 @@ from trgui.session import Session
 
 
 def test_scientific_units_and_ambiguity():
-    meta, notes = parse_name('MAPbI3_TRPL_400nm_500μW_300K_HH_Rep02_20261212_Air_1MHz_Spot80um_Annealed.h5')
+    meta, notes = parse_name('MAPbI3_TRPL_ex400nm_500μW_300K_HH_Rep02_20261212_Air_1MHz_Spot80um_Annealed.h5')
     assert meta == dict(sample='MAPbI3', excitation_nm=400, power_mW=.5, temperature_K=300,
                         polarization='HH', rep='02', date='2026-12-12', environment='Air', rate_kHz=1000,
                         spot_um=80, tags='Annealed')
-    assert notes
+    assert not notes
     assert parse_name('S-01_2026-12-12_405nm_10mW.h5')[0]['sample'] == 'S-01'
     assert parse_name('S-01_2026-12-12_405nm_10mW.h5')[0]['date'] == '2026-12-12'
     assert parse_name('S_1MW.h5')[0].get('power_mW') is None
@@ -66,7 +66,7 @@ def test_conservative_views_and_replicates():
 def sources(tmp_path):
     wl = np.linspace(450, 650, 61)
     for temp in (300, 80):
-        path = tmp_path / f'A_{temp}K_400nm_HH.csv'
+        path = tmp_path / f'A_{temp}K_ex400nm_HH.csv'
         y = np.exp(-((wl-500-temp/20)/20)**2)
         np.savetxt(path, np.column_stack(([-1,0,1], [y*0, y, y*.7])), delimiter=',',
                    header='Delay (ps),'+','.join(map(str,wl)), comments='')
@@ -246,3 +246,26 @@ def test_queue_reading_preference_and_saved_entries(tmp_path, monkeypatch):
         w.close()
         w.deleteLater()
         wait()
+
+
+def test_candidate_review_never_guesses_or_overwrites():
+    from trgui.app import make_app
+    from trgui.pages.metadata import MetadataDialog
+    app = make_app([])
+    rows = []
+    for path in ('TA_600nm_probe.csv', 'PL_604nm_10mW.h5', 'A_ex400nm_600nm.csv', 'A_400nm_600nm.csv'):
+        meta, notes = parse_name(path)
+        assert any('候选' in msg for msg in notes)
+        rows.append(dict(path=path, meta=meta, notes=notes, kind='TA'))
+    assert [r['meta'].get('excitation_nm') for r in rows] == [None,None,400,None]
+    d = MetadataDialog(None, rows)
+    assert '600' in d.table.item(0, 2).text()
+    d.confirm_nm.click()
+    assert [r['meta'].get('excitation_nm') for r in d.rows] == [600,604,400,None]
+    d.reject()
+    assert 'excitation_nm' not in rows[0]['meta']
+    for prefix in ('ex', 'exc', 'pump', '激发'):
+        assert parse_name('S_'+prefix+'_400nm.csv')[0]['excitation_nm'] == 400
+    assert parse_name('S_515nm.csv', '{样品}_{激发波长}nm')[0]['excitation_nm'] == 515
+    d.deleteLater()
+    app.processEvents()

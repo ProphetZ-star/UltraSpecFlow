@@ -117,7 +117,7 @@ def template_fields(stem, pattern):
     return {k: convert(k, stem[match.start(k):match.end(k)], units[k]) for k in units}
 
 
-def parse_name(path, pattern='', *, bare_uj='energy'):
+def parse_name(path, pattern='', *, bare_uj='energy', candidates=None):
     if bare_uj not in ('energy', 'fluence'):
         raise ValueError('请选择脉冲能量或通量')
     path = Path(path)
@@ -160,8 +160,17 @@ def parse_name(path, pattern='', *, bare_uj='energy'):
                     notes.append('未标面积，按通量读取（可在导入设置中改为脉冲能量）')
                 else:
                     notes.append('未标面积，按脉冲能量读取（可在导入设置中改为通量）')
-            if key == 'excitation_nm' and not prefix:
-                notes.append('无前缀 nm 暂作激发波长')
+            if key == 'excitation_nm' and (prefix or '').lower() not in ('ex', 'exc', 'pump', '激发'):
+                try:
+                    value = convert(key, val, unit)
+                except ValueError as exc:
+                    notes.append(str(exc))
+                else:
+                    if candidates is not None and value not in candidates:
+                        candidates.append(value)
+                    notes.append(f'候选 {display(value)} nm，未指定用途')
+                    started = True
+                continue
             if key == 'spot_um' and not prefix:
                 notes.append('未注明光斑，忽略 ' + part)
             else:

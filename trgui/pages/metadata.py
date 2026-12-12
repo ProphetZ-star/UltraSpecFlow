@@ -42,6 +42,10 @@ class MetadataDialog(QDialog):
         self.resize(1120, 570)
         self.rows = [dict(r, meta=dict(r['meta']), notes=list(r.get('notes', [])),
                           manual=set(r.get('manual', ()))) for r in rows]
+        for r in self.rows:
+            r['candidates'] = []
+            if r.get('automatic', True):
+                parse_name(r['path'], candidates=r['candidates'])
         self.prefs = filename_prefs()
         try:
             self.patterns = json.loads(self.prefs.value('patterns', '{}'))
@@ -65,6 +69,10 @@ class MetadataDialog(QDialog):
         reading = '通量' if bare_mode() == 'fluence' else '脉冲能量'
         outer.addWidget(label('双击改单项，按 Ctrl 或 Shift 多选。重新识别将替换选中行的实验条件，取消可放弃本次修改。'
                               f'  未标面积的 µJ 按{reading}读取，可在导入设置中修改。', 'quiet', wrap=True))
+        self.confirm_nm = button('将选中行的候选填为激发波长', '', self.accept_nm)
+        self.confirm_nm.setToolTip('仅填写有一个候选、且激发波长为空的行。多个候选请双击激发波长列填写。')
+        self.nm_line = hbox(self.confirm_nm, label('仅补空，有多个候选时请手填。', 'quiet'), None)
+        outer.addWidget(self.nm_line)
         self.table = QTableWidget(len(rows), len(FIELDS)+3)
         self.table.setHorizontalHeaderLabels(['文件', '分组预览', '核对提示', *map(field_label, FIELDS)])
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -96,7 +104,6 @@ class MetadataDialog(QDialog):
         for i in range(len(rows)):
             self.render(i)
         self.preview()
-        self.table.setColumnHidden(2, not any(r['notes'] for r in rows))
         self.table.selectAll()
         for b in self.findChildren(QPushButton):
             b.setAutoDefault(False)
@@ -107,7 +114,7 @@ class MetadataDialog(QDialog):
     def render(self, i):
         self.table.blockSignals(True)
         r = self.rows[i]
-        vals = [Path(r['path']).name, '', ' · '.join(r['notes']), *(display(r['meta'].get(k)) for k in FIELDS)]
+        vals = [Path(r['path']).name, '', self.hint(r), *(display(r['meta'].get(k)) for k in FIELDS)]
         for col, value in enumerate(vals):
             item = QTableWidgetItem(value)
             item.setToolTip(r['path'] if col == 0 else value)
@@ -116,7 +123,26 @@ class MetadataDialog(QDialog):
             self.table.setItem(i, col, item)
         self.table.blockSignals(False)
 
+    @staticmethod
+    def hint(row):
+        notes = [msg for msg in row['notes'] if not msg.startswith('候选 ')]
+        if row['candidates']:
+            notes.insert(0, '候选 ' + ' / '.join(map(display, row['candidates'])) + ' nm')
+        return ' · '.join(notes)
+
+    def accept_nm(self):
+        changed = 0
+        for i in self.selected():
+            row = self.rows[i]
+            if len(row['candidates']) == 1 and not row['meta'].get('excitation_nm'):
+                self.set_value(i, 'excitation_nm', row['candidates'][0])
+                changed += 1
+        self.preview()
+        self.note.setText(f'已填入 {changed} 行。已有值及多个候选的行保持不变。')
+
     def preview(self):
+        self.nm_line.setVisible(any(r['candidates'] for r in self.rows))
+        self.table.setColumnHidden(2, not any(self.hint(r) for r in self.rows))
         self.axes = resolve(self.rows, self.choice.currentData())
         self.table.blockSignals(True)
         for i, a in enumerate(self.axes):
@@ -180,13 +206,14 @@ class MetadataDialog(QDialog):
             r = self.rows[i]
             try:
                 pattern = self.pattern.text().strip()
-                meta, notes = parse_name(r['path'], pattern, bare_uj=bare_mode())
+                candidates = []
+                meta, notes = parse_name(r['path'], pattern, bare_uj=bare_mode(), candidates=candidates)
+                r['candidates'] = candidates
                 r.update(automatic=not pattern, manual=set())
                 r.update(meta={**{k:v for k,v in r['meta'].items() if k not in FIELDS}, **meta}, notes=notes)
             except ValueError as exc:
                 r['notes'] = [str(exc) + '，保留原值']
             self.render(i)
-        self.table.setColumnHidden(2, not any(r['notes'] for r in self.rows))
         self.preview()
 
     def save_pattern(self):
