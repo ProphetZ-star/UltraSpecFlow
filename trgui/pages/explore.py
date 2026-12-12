@@ -43,7 +43,7 @@ class ExplorePage(Page):
         self.kin_pins.toggled.connect(lambda v: self.s.edit_pin('wl', v))
         self.kin_pins.removed.connect(lambda v: self.s.edit_pin('wl', v, remove=True))
         self.spec_card = Card('光谱')
-        self.spec_card.add_head(button('加入出图', 'small', self.add_spectra))
+        self.spec_btn = self.spec_card.add_head(button('加入出图', 'small', self.add_spectra))
         self.spec = CurvePlot(time_axis=False); self.spec_card.add(self.spec)
         self.spec_pins = PinLegend(self.spec)
         self.spec_pins.toggled.connect(lambda v: self.s.edit_pin('t', v))
@@ -129,7 +129,8 @@ class ExplorePage(Page):
         self.dwl_field.findChild(type(label(''))).setText(f'Δλ（± {u}）')
         self.ev_note.setText('光谱轴单位由处理链决定。要用 eV：在预处理“网格与单位”加“波长 → 能量”'
                              + ('（TRPL 会乘 λ²/hc）' if self.ds.kind == 'TRPL' else '') + '，切片宽度随之按 eV 输入。')
-        self.map_btn.setText('加入出图 · ta_map（' + ('顺序色标' if self.ds.kind == 'TRPL' else '发散色标') + '）')
+        self.map_btn.setText('加入出图 · 二维图')
+        self.map_btn.setToolTip('ta_map · ' + ('顺序色标' if self.ds.kind == 'TRPL' else '发散色标'))
         self.redraw()
 
     def _default_pins(self):
@@ -230,8 +231,12 @@ class ExplorePage(Page):
         self.spec.getPlotItem().getAxis('bottom').setLabel(f'λ ({unit})')
         self.kin_card.setTitle(f'动力学 · λ ± {fmt(dwl)} {unit}')
         self.spec_card.setTitle(f'光谱 · t ± {fmt(dt * 100)} %')
-        self.kin_btn.setText('加入出图')
-        self.kin_btn.setToolTip(recommended_preset('kinetics', self.ds.kind))
+        for btn, axis, name, what in ((self.kin_btn, 'wl', '动力学', 'kinetics'),
+                                      (self.spec_btn, 't', '光谱', 'spectra')):
+            values, cursor = self._export_values(axis)
+            btn.setText(f'加入出图 · {len(values)} 条{name}')
+            source = '当前光标' if cursor else '可见钉点'
+            btn.setToolTip(f'{source} · {recommended_preset(what, self.ds.kind)}')
         if problems:
             self.s.message.emit('归一化：' + problems[0])
         self._cursor_ui()
@@ -290,9 +295,14 @@ class ExplorePage(Page):
     def add_map(self):
         self.s.add_figure('map', {}, '二维图', options=dict(zlim=list(self.levels()) if self.levels() else None))
 
+    def _export_values(self, axis):
+        pins = self.s.pins_wl if axis == 'wl' else self.s.pins_t
+        values = [v for v, hidden in pins if not hidden]
+        return (values, False) if values else ([self.s.cursor[0 if axis == 'wl' else 1]], True)
+
     def add_kinetics(self):
         dwl, _ = self._widths()
-        wls = [w for w, h in self.s.pins_wl if not h] or [self.s.cursor[0]]
+        wls, _ = self._export_values('wl')
         mode = self.norm.value()
         self.s.add_figure('kinetics', dict(wavelengths=wls, half_width=dwl, normalize=mode,
                                            norm_at=self.s.cursor[1] if mode == 'point' else None),
@@ -300,7 +310,7 @@ class ExplorePage(Page):
 
     def add_spectra(self):
         _, dt = self._widths()
-        ts = [t for t, h in self.s.pins_t if not h] or [self.s.cursor[1]]
+        ts, _ = self._export_values('t')
         mode = self.norm.value()
         self.s.add_figure('spectra', dict(delays=ts, rel_width=dt, normalize=mode,
                                           norm_at=self.s.cursor[0] if mode == 'point' else None),

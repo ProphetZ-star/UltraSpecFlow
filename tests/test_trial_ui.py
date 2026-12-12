@@ -146,3 +146,60 @@ def test_colorbar_reserves_text_space(ui):
     _, _, e, _ = ui
     axis = e.map.bar.getAxis('right')
     assert axis.fixedWidth is None and axis.style['autoExpandTextSpace']
+
+
+def test_pin_legend_rebuilt_in_visible_view(ui):
+    app, w, e, _ = ui
+    w.resize(1440, 900)
+    app.processEvents()
+    w.s.entry.pins.clear()
+    for i in range(8):
+        w.s.pin('wl', 510 + i)
+        w.s.pin('t', i / 2)
+    for width, height in [(1440, 900), (1180, 720), (1440, 900)]:
+        w.resize(width, height)
+        for _ in range(3):
+            app.processEvents()
+        e.redraw_curves()
+        app.processEvents()
+        for legend in (e.kin_pins, e.spec_pins):
+            assert legend.width() >= 80 and legend.height() >= 42
+            assert legend.lay.count() == 9
+            assert legend.lay.itemAt(8).widget().isVisible()
+            assert legend.verticalScrollBar().maximum() > 0
+
+
+def test_linlog_padded_linear_ticks(ui):
+    _, _, e, _ = ui
+    e.kin.set_scale('linlog')
+    e.map.set_scale('linlog')
+    for axis in (e.kin.getPlotItem().getAxis('bottom'), e.map.axis):
+        for size in (250, 400, 700):
+            for lo in (-1, -1.54, -.3):
+                spacing, major = axis.tickValues(lo, float(axis.scale_.fwd(3000)), size)[0]
+                text = axis.tickStrings(major, 1, spacing)
+                assert '-0' not in text and '0' in text
+                if lo <= -1:
+                    assert text == ['-1', '0', '1', '2', '10', '100', '1000']
+
+
+def test_figure_buttons_count_only_exportable_curves(ui):
+    app, w, e, _ = ui
+    w.s.entry.pins.clear()
+    for v in (510, 520, 530, 900):
+        w.s.pin('wl', v)
+    for v in (1, 2):
+        w.s.pin('t', v)
+    app.processEvents()
+    assert '二维图' in e.map_btn.text()
+    assert '3 条动力学' in e.kin_btn.text() and '2 条光谱' in e.spec_btn.text()
+    w.s.edit_pin('wl', 0)
+    w.s.edit_pin('t', 0)
+    w.s.edit_pin('t', 1)
+    app.processEvents()
+    assert '2 条动力学' in e.kin_btn.text()
+    assert '1 条光谱' in e.spec_btn.text() and '光标' in e.spec_btn.toolTip()
+    e.add_kinetics()
+    e.add_spectra()
+    assert w.s.project.figures[-2]['params']['wavelengths'] == [520, 530]
+    assert w.s.project.figures[-1]['params']['delays'] == [w.s.cursor[1]]
