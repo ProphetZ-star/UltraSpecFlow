@@ -256,3 +256,49 @@ def test_zero_width_uses_nearest_in_the_original_unit(win):
     ds = s.processed()
     center, half = s.spectral_window(ds, 566., 0., p['params']['wl_unit'])
     np.testing.assert_allclose(kinetics(ds, center, half)['y'], original)
+
+
+@pytest.mark.parametrize("mode", ["log", "linlog"])
+def test_stale_linear_limits_during_log_paint(win, mode):
+    axis = win.pages["fit"].resid.getPlotItem().getAxis("bottom")
+    axis.scale_.mode = mode
+    with np.errstate(all="raise"):
+        for lo, hi in [(-500, 3000), (1000, 100000), (-5000, -900), (-2, np.inf)]:
+            for spacing, ticks in axis.tickValues(lo, hi, 650):
+                assert all(np.isfinite(v) and lo <= v <= hi for v in ticks)
+                labels = axis.tickStrings(ticks, 1, spacing)
+                assert not any("inf" in t or "nan" in t for t in labels)
+        assert axis.tickStrings([3000], 1, 1) == [""]
+        end = float(axis.scale_.fwd(3000))
+        spacing, major = axis.tickValues(-1, end, 650)[0]
+        labels = axis.tickStrings(major, 1, spacing)
+        assert all(t in labels for t in ("10", "100", "1000"))
+
+
+def test_switch_after_linear_fit_with_manual_zoom(win, monkeypatch):
+    import sys
+    from PySide6.QtCore import Qt
+    errors = []
+    monkeypatch.setattr(sys, "excepthook", lambda typ, exc, tb: errors.append(exc))
+    win.setAttribute(Qt.WA_DontShowOnScreen)
+    win.show()
+    f = win.pages["fit"]
+    f.tscale.buttons["linear"].click()
+    f.run()
+    win.wait()
+    result = f.result
+    assert result is not None
+    for mode in ("linlog", "log", "log", "linlog"):
+        f.tscale.buttons["linear"].click()
+        f.curve.setXRange(-4, 3000, padding=0)
+        win.wait()
+        f.tscale.buttons[mode].click()
+        win.wait()
+        win.grab()
+        assert not errors
+        assert f.result is result
+        for plot in (f.curve, f.resid):
+            assert plot.scale.mode == mode
+            lo, hi = plot.viewRange()[0]
+            assert -20 < lo < hi < 30
+            assert np.isfinite(plot.listDataItems()[0].xData).all()
