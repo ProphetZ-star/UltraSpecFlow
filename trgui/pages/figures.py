@@ -6,6 +6,7 @@ from __future__ import annotations
 import datetime as _dt
 import os
 from pathlib import Path
+import tempfile
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QPixmap
@@ -31,7 +32,7 @@ class FiguresPage(Page):
     def __init__(self, session, window):
         super().__init__(session, window)
         self._filling = False
-        outer = QVBoxLayout(self.center); outer.setContentsMargins(12, 12, 12, 12)
+        outer = QVBoxLayout(self.center); outer.setContentsMargins(4, 8, 4, 8)
         self.split = split = QSplitter(Qt.Horizontal); split.setChildrenCollapsible(False); split.setHandleWidth(8)
         self.list_card = Card('出图任务')
         self.list_card.add_head(button('复制', 'small', self.duplicate))
@@ -46,7 +47,7 @@ class FiguresPage(Page):
         hh = self.table.horizontalHeader()
         # 图, 预设, 尺寸 and 状态 keep their full text; the data name takes what is left and is shortened in the
         # middle (full name in the tooltip), so no column is pushed out of view by a long file name.
-        hh.setSectionResizeMode(QHeaderView.Interactive); self.table.setColumnWidth(0, 96)
+        hh.setSectionResizeMode(QHeaderView.Interactive); self.table.setColumnWidth(0, 136)
         hh.setSectionResizeMode(1, QHeaderView.Stretch)
         self.table.setTextElideMode(Qt.ElideMiddle)
         self._pixmap = None
@@ -284,13 +285,14 @@ class FiguresPage(Page):
         if not specs:
             return
         out = self.s.figures_out_dir()
-        csv_dir = out / 'data'
         self.go.setEnabled(False); self.go_sel.setEnabled(False); self.error.hide()
 
         def work():
-            csv_dir.mkdir(parents=True, exist_ok=True)
-            jobs, built = self._build(specs, csv_dir)
-            result = export.run_jobs(jobs, out) if jobs else dict(ok=True, failed=[], run_dir=str(out), log='')
+            # The CSVs only feed NatureStyle: the output folder keeps just .opju, .png and .pdf.
+            # (「只导出 CSV…」 still writes the CSVs and jobs.json for a computer with Origin.)
+            with tempfile.TemporaryDirectory(prefix='usf-data-', ignore_cleanup_errors=True) as tmp:
+                jobs, built = self._build(specs, Path(tmp))
+                result = export.run_jobs(jobs, out) if jobs else dict(ok=True, failed=[], run_dir=str(out), log='')
             return built, result
 
         def done(res):

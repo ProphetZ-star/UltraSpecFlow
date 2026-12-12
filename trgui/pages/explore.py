@@ -11,7 +11,7 @@ from trcore.slices import kinetics, normalize, spectrum
 
 from .. import style
 from ..plotting import spectral_name, spectral_title, CurvePlot, MapView
-from ..widgets import preset_title, Card, PinLegend, Segmented, button, field, fmt, hbox, hr, label, parse_float, sec
+from ..widgets import NumberEdit, preset_title, Card, PinLegend, Segmented, button, field, fmt, hbox, hr, label, parse_float, sec
 from .base import Page, Switch
 
 NORM = [('none', '无'), ('peak', '峰 |Z|'), ('point', '某点'), ('area', '∫|Z|')]
@@ -24,7 +24,7 @@ class ExplorePage(Page):
         super().__init__(session, window)
         self.ds = None
         self._entry_seen = None
-        outer = QVBoxLayout(self.center); outer.setContentsMargins(12, 12, 12, 12)
+        outer = QVBoxLayout(self.center); outer.setContentsMargins(4, 8, 4, 8)
         content = QSplitter(Qt.Vertical); content.setChildrenCollapsible(False); content.setHandleWidth(8)
 
         self.map_card = Card('二维图')
@@ -76,7 +76,7 @@ class ExplorePage(Page):
     def _build_panel(self):
         p = self.panel
         p.add(sec('光标'))
-        self.cur_wl, self.cur_t = QLineEdit(), QLineEdit()
+        self.cur_wl, self.cur_t = NumberEdit(), NumberEdit()
         self.wl_label, self.t_label = label('光谱轴'), label('延时')
         # Both inputs follow the wider label, including when switching to eV.
         cursor = QWidget()
@@ -101,7 +101,7 @@ class ExplorePage(Page):
         p.add(label('二维图：单击移动光标，左键拖动框选放大，中键拖动平移，双击还原。点图例隐藏或显示，× 移除。图例可滚动。', 'quiet', wrap=True))
         p.add(hr())
         p.add(sec('切片'))
-        self.dwl = QLineEdit('2'); self.dt = QLineEdit('5')
+        self.dwl = NumberEdit('2'); self.dt = NumberEdit('5')
         self.dwl_field = field('光谱轴（±）', self.dwl)
         p.add(hbox(self.dwl_field, field('延时（± %）', self.dt)))
         for w in (self.dwl, self.dt):
@@ -117,7 +117,7 @@ class ExplorePage(Page):
         p.add(label('色标'))
         self.cmode = Segmented([('auto', '自动'), ('manual', '手动')], 'auto'); self.cmode.changed.connect(self.redraw_map)
         p.add(self.cmode)
-        self.zlo = QLineEdit(); self.zhi = QLineEdit()
+        self.zlo = NumberEdit(); self.zhi = NumberEdit()
         for w in (self.zlo, self.zhi):
             w.editingFinished.connect(self.redraw_map)
         p.add(hbox(field('下限', self.zlo), field('上限', self.zhi)))

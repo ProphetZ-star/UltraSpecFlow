@@ -110,7 +110,7 @@ class ImportPage(Page):
         self._preview_version = 0
         self._syncing = False
         self._cancel = None
-        lay = QVBoxLayout(self.center); lay.setContentsMargins(12, 12, 12, 12); lay.setSpacing(10)
+        lay = QVBoxLayout(self.center); lay.setContentsMargins(4, 8, 4, 8); lay.setSpacing(10)
         lay.addWidget(DropZone(self.add_files, self.pick_files))
 
         self.queue = Card('')
@@ -125,6 +125,7 @@ class ImportPage(Page):
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(23)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setTextElideMode(Qt.ElideMiddle)
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(QHeaderView.Interactive)
         hh.setMinimumSectionSize(56)
@@ -381,10 +382,11 @@ class ImportPage(Page):
             available = self.table.viewport().width()
             minimum = hh.minimumSectionSize()
             if available >= minimum * hh.count():
-                # On a narrower window, reclaim space from the widest columns
-                # only after the file column reaches its minimum.
+                # On a narrower window, reclaim space from the widest columns once the file column is
+                # down to a readable width (names are elided in the middle, so their endings stay visible).
+                floor = max(minimum, min(150, available - minimum * (hh.count() - 1)))
                 for i in sorted(range(1, hh.count()), key=hh.sectionSize, reverse=True):
-                    excess = rest + minimum - available
+                    excess = rest + floor - available
                     if excess <= 0:
                         break
                     take = min(excess, hh.sectionSize(i) - minimum)

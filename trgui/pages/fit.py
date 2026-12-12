@@ -15,7 +15,7 @@ from trcore.export import fit_table
 from trcore.slices import kinetics
 
 from .. import style
-from ..widgets import mark_input
+from ..widgets import NumberEdit, mark_input
 from ..log_text import log_text
 from ..plotting import CurvePlot, spectral_title
 from ..widgets import (Card, Segmented, button, checkbox, field, fit_checkbox, fmt, hbox, hr, label, parse_float, sec)
@@ -45,7 +45,7 @@ class FitPage(Page):
         self.result = None
         self.result_key = None
         self._expired = False
-        outer = QVBoxLayout(self.center); outer.setContentsMargins(12, 12, 12, 12)
+        outer = QVBoxLayout(self.center); outer.setContentsMargins(4, 8, 4, 8)
         content = QSplitter(Qt.Vertical); content.setChildrenCollapsible(False); content.setHandleWidth(8)
 
         self.curve_card = Card('动力学与拟合')
@@ -130,12 +130,12 @@ class FitPage(Page):
     def _build_panel(self):
         p = self.panel
         p.add(sec('曲线'))
-        self.center_wl = QLineEdit(); self.half = QLineEdit('2')
+        self.center_wl = NumberEdit(); self.half = NumberEdit('2')
         self.wl_field = field('中心位置', self.center_wl)
         p.add(hbox(self.wl_field, field('半宽 ±', self.half)))
         self.unit_note = p.add(label('', 'warn', wrap=True))
         self.unit_note.hide()
-        self.t_lo = QLineEdit(); self.t_hi = QLineEdit()
+        self.t_lo = NumberEdit(); self.t_hi = NumberEdit()
         self.t_lo.setPlaceholderText('最早'); self.t_hi.setPlaceholderText('最晚')
         p.add(hbox(field('拟合起 (ps)', self.t_lo), field('拟合止 (ps)', self.t_hi)))
         self.tscale = Segmented([('linear', '线性'), ('linlog', '线性–对数'), ('log', '对数')], 'linlog')
@@ -156,7 +156,7 @@ class FitPage(Page):
                                '拟合：作为自由参数（不加权时会被峰值附近的大数值左右，可能远高于零点前的水平）。')
         self.offset.currentIndexChanged.connect(self._offset_changed)
         p.add(field('常数偏置', self.offset))
-        self.base_lo, self.base_hi = QLineEdit(), QLineEdit()
+        self.base_lo, self.base_hi = NumberEdit(), NumberEdit()
         for box in (self.base_lo, self.base_hi):
             box.setPlaceholderText('自动')
         self.base_row = p.add(hbox(field('基线起 (ps)', self.base_lo), field('基线止 (ps)', self.base_hi)))
@@ -166,7 +166,7 @@ class FitPage(Page):
         self.irf = Segmented([('gaussian', '高斯'), ('measured', '实测'), ('none', '无')], 'gaussian')
         self.irf.changed.connect(self._irf_changed)
         p.add(self.irf)
-        self.fwhm = QLineEdit('0.1'); self.fit_fwhm = fit_checkbox('FWHM')
+        self.fwhm = NumberEdit('0.1'); self.fit_fwhm = fit_checkbox('FWHM')
         self.fwhm_row = p.add(field('FWHM (ps)', hbox(self.fwhm, self.fit_fwhm)))
         self.irf_file = QLineEdit(); self.irf_pick = button('选择…', 'small', self._pick_irf)
         self.irf_unit = QComboBox()
@@ -174,7 +174,7 @@ class FitPage(Page):
             self.irf_unit.addItem(text, key)
         self.irf_row = p.add(field('实测 IRF 文件（两列：t, y）', hbox(self.irf_file, self.irf_pick)))
         self.irf_unit_row = p.add(field('IRF 时间单位（表头没写单位时必须选）', self.irf_unit))
-        self.t0 = QLineEdit('0'); self.fit_t0 = fit_checkbox('t₀', True)
+        self.t0 = NumberEdit('0'); self.fit_t0 = fit_checkbox('t₀', True)
         p.add(field('t₀ (ps)', hbox(self.t0, self.fit_t0)))
         p.add(hr())
         p.add(sec('权重与数据'))

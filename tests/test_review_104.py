@@ -1,0 +1,148 @@
+"""Fixes from the 1.0.4 interface review: top-bar chips, peak table boxes, number fields, plot CSV export,
+figure output folder and removing a whole group."""
+import csv
+import json
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+from PySide6.QtCore import QThreadPool, Qt
+from PySide6.QtWidgets import QCheckBox
+
+from trcore import export
+from trgui.app import make_app
+from trgui.mainwindow import MainWindow
+from trgui.pages.peaks import FIX_COL
+from trgui.plotting import CurvePlot, MapView, plot_rows, write_rows
+from trgui.widgets import NumberEdit, concise
+
+
+@pytest.fixture
+def win(tmp_path):
+    app = make_app([])
+    w = MainWindow()
+    w.resize(1440, 900)
+    w.show()
+    path = tmp_path / 's.csv'
+    wl = np.linspace(450.3, 650.7, 41)
+    t = np.array([-1, 0, .5, 1, 2, 5, 10])
+    z = np.exp(-((wl[None] - 540) / 30) ** 2) * np.exp(-np.clip(t, 0, None)[:, None] / 4)
+    np.savetxt(path, np.column_stack([t, z]), delimiter=',', header='Delay (ps),' + ','.join(map(str, wl)), comments='')
+    for _ in range(3):
+        w.s.add_entry(path, 'matrix', {}, '', {})
+    w.s.set_current(0)
+    app.processEvents()
+
+    def wait():
+        for _ in range(3):
+            assert QThreadPool.globalInstance().waitForDone(30000)
+            app.processEvents()
+    yield app, w, wait
+    w.s.dirty = False
+    w.close()
+    w.deleteLater()
+    app.processEvents()
+
+
+def test_top_bar_chips_keep_their_height(win):
+    app, w, wait = win
+    w.show_page('pre'); wait()
+    assert w.tpl_chip.isVisible()
+    for chip in (w.tpl_chip, w.badge):
+        assert chip.sizePolicy().verticalPolicy().name == 'Fixed'
+    assert w.tpl_chip.height() <= 30 < w.tpl_chip.parentWidget().height()
+
+
+def test_peak_fixed_column_has_one_box_per_row(win):
+    app, w, wait = win
+    page = w.pages['fit']; page.mode.setValue('peaks')
+    w.show_page('fit'); wait()
+    g = page.peak
+    first = g.table.cellWidget(0, FIX_COL)
+    for n in (2, 1, 3):
+        g.n.setValue(n)
+        app.processEvents()
+        for row in range(g.table.rowCount()):
+            assert len(g.table.cellWidget(row, FIX_COL).findChildren(QCheckBox)) == 1
+    assert g.table.cellWidget(0, FIX_COL) is first
+    g.table.item(0, 1).setText('540')
+    g.fixed_box(0).setChecked(True)
+    assert g.settings()['fixed'] == [g.names[0]]
+
+
+def test_number_fields_show_short_values_and_keep_exact_ones(win):
+    assert [concise(v) for v in (590.6158357771261, 2.0994123, 0.007, 1234.567, -0.5, 0.0)] == \
+        ['590.62', '2.0994', '0.007', '1234.6', '-0.5', '0']
+    edit = NumberEdit()
+    edit.setText('590.6158357771261')
+    assert edit.displayText() == '590.62' and edit.text() == '590.6158357771261' and edit.cursorPosition() == 0
+    edit.setText('590.62')
+    assert edit.text() == '590.62'
+    edit.setText('590.6158357771261')
+    edit.selectAll(); edit.insert('600')
+    assert edit.text() == '600'
+    app, w, wait = win
+    fit = w.pages['fit']
+    w.show_page('fit'); wait()
+    fit.center_wl.setText('530.4123456789')
+    assert fit.center_wl.displayText() == '530.41'
+    assert fit.settings()['center'] == 530.4123456789
+
+
+def test_plot_rows_follow_the_display(win, tmp_path):
+    app, w, wait = win
+    p = CurvePlot(time_axis=True, x_title='延时 (ps)', y_title='ΔA')
+    p.set_scale('linlog')
+    t = np.array([.5, 1, 10, 100.])
+    p.line(t, [1, 2, 3, 4], '#000', name='a')
+    hidden = p.line(t, [5, 6, 7, 8], '#000', name='b')
+    hidden.hide()
+    rows = plot_rows(p.getPlotItem())
+    assert rows[0] == ['延时 (ps) · a', 'ΔA · a']
+    np.testing.assert_allclose([float(r[0]) for r in rows[1:]], t)
+    m = MapView()
+    ds = w.s.processed()
+    m.set_data(ds)
+    rows = plot_rows(m.plot)
+    assert rows[0][0].startswith('延时 (ps)') and len(rows[0]) == len(ds.wl) + 1
+    assert len(rows) == len(ds.t) + 1 and float(rows[1][0]) == ds.t[0]
+    write_rows(tmp_path / 'm.csv', rows)
+    with open(tmp_path / 'm.csv', encoding='utf-8-sig') as f:
+        assert next(csv.reader(f))[0] == rows[0][0]
+
+
+def test_figures_folder_keeps_only_figures(tmp_path, monkeypatch):
+    out = tmp_path / 'out'
+
+    def fake_run(cmd, **kw):
+        work = __import__('pathlib').Path(cmd[4])
+        run = work / 'run-abc'; (run / '_work').mkdir(parents=True)
+        for ext in ('.opju', '.png', '.pdf'):
+            (run / f'fig{ext}').write_text('x')
+        (run / 'batch_log.csv').write_text('ok')
+        line = 'TRSTUDIO_RESULT ' + json.dumps(dict(ok=True, failed=[], run_dir=str(run)))
+        return subprocess.CompletedProcess(cmd, 0, line + '\n', '')
+    monkeypatch.setattr(export.subprocess, 'run', fake_run)
+    plotting = export.Plotting(tmp_path, tmp_path / 'python.exe')
+    monkeypatch.setattr(plotting, 'problems', lambda: [])
+    job = export.FigureJob('ta_map', [str(tmp_path / 'a.csv')], name='fig')
+    result = export.run_jobs([job], out, plotting)
+    assert result['ok'] and result['run_dir'] == str(out.resolve())
+    assert sorted(p.name for p in out.iterdir()) == ['fig.opju', 'fig.pdf', 'fig.png']
+    result = export.run_jobs([job], out, plotting)          # a new version replaces the old one
+    assert sorted(p.name for p in out.iterdir()) == ['fig.opju', 'fig.pdf', 'fig.png']
+
+
+def test_remove_a_whole_group(win):
+    app, w, wait = win
+    s = w.s
+    s.set_current(2)
+    keep = s.entries[2]
+    for i in range(3):
+        s.set_current(i)
+        s.add_figure('map', {})
+    s.set_current(2)
+    s.remove_entries([0, 1])
+    assert s.entries == [keep] and s.index == 0
+    assert [f['entry'] for f in s.project.figures] == [0]

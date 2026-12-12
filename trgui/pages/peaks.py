@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHeaderView, Q
 from ..widgets import Card, button, checkbox, label, sec, field, fmt, hbox, hr, parse_float
 from ..plotting import spectral_title, CurvePlot
 from .. import style
-from ..widgets import mark_input
+from ..widgets import NumberEdit, mark_input
 from .base import Page
 
 # Same column order as the kinetics table: inputs, results, then 固定 last.
@@ -52,9 +52,9 @@ class PeakPage(Page):
         outer.addWidget(content)
         p = self.panel
         p.add(sec('光谱切片'))
-        self.delay, self.width = QLineEdit(), QLineEdit('5')
+        self.delay, self.width = NumberEdit(), NumberEdit('5')
         p.add(hbox(field('延时 (ps)', self.delay), field('半宽 (± %)', self.width)))
-        self.lo, self.hi = QLineEdit(), QLineEdit()
+        self.lo, self.hi = NumberEdit(), NumberEdit()
         self.lo.setPlaceholderText('全谱'); self.hi.setPlaceholderText('全谱')
         self.unit_label = p.add(label('光谱范围'))
         p.add(hbox(self.lo, self.hi))
@@ -118,12 +118,18 @@ class PeakPage(Page):
                     if j == INIT_COL:
                         mark_input(it)
                     self.table.setItem(i, j, it)
-                check = QCheckBox()
-                check.setChecked(key in fixed); check.setEnabled(not area)
-                check.toggled.connect(self.edited)
-                cell = QWidget(); lay = QVBoxLayout(cell); lay.setContentsMargins(0, 0, 0, 0); lay.setAlignment(Qt.AlignCenter)
-                lay.addWidget(check)
-                self.table.setCellWidget(i, FIX_COL, cell)
+                # Reuse the row's box like the kinetics table: replacing a cell widget leaves the old one
+                # painted until Qt deletes it.
+                cell = self.table.cellWidget(i, FIX_COL)
+                if cell is None:
+                    check = QCheckBox()
+                    check.toggled.connect(self.edited)
+                    cell = QWidget(); lay = QVBoxLayout(cell); lay.setContentsMargins(0, 0, 0, 0); lay.setAlignment(Qt.AlignCenter)
+                    lay.addWidget(check)
+                    self.table.setCellWidget(i, FIX_COL, cell)
+                check = cell.findChild(QCheckBox)
+                with QSignalBlocker(check):
+                    check.setChecked(key in fixed); check.setEnabled(not area)
         self.edited()
 
     def fixed_box(self, row) -> QCheckBox:

@@ -69,10 +69,12 @@ def step_detail(step: str, p: dict, wl_unit: str = 'nm') -> str:
     return ''
 
 
-def _section(split, title, action=None):
-    pane = QWidget()
+def _section(split, title, action=None, divider=False):
+    pane = QFrame()
+    pane.setObjectName('sidebarPane')
+    pane.setProperty('divider', divider)
     layout = QVBoxLayout(pane)
-    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setContentsMargins(8, 8, 8, 0)    # the header sits inside the white sidebar
     layout.setSpacing(0)
     header = QFrame()
     header.setObjectName('sidebarHeader')
@@ -88,7 +90,7 @@ def _section(split, title, action=None):
         row.addWidget(action)
     layout.addWidget(header)
     body = QVBoxLayout()
-    body.setContentsMargins(12, 8, 8, 6)
+    body.setContentsMargins(4, 8, 0, 6)
     body.setSpacing(6)
     layout.addLayout(body, 1)
     split.addWidget(pane)
@@ -122,13 +124,14 @@ class Sidebar(QFrame):
         self.add_btn.setCursor(Qt.PointingHandCursor)
         self.add_menu = QMenu(self); self.add_btn.setMenu(self.add_menu)
         self.add_menu.aboutToShow.connect(self._fill_add_menu)
-        chain_body = _section(split, '处理链', self.add_btn)
+        chain_body = _section(split, '处理链', self.add_btn, divider=True)
         self.scope = Segmented([('template', '改模板'), ('one', '仅此数据')], 'template')
         self.scope.changed.connect(self.s.set_scope)
         chain_body.addWidget(self.scope)
         self.scope_note = label('', 'sidebarHint', wrap=True)
         chain_body.addWidget(self.scope_note)
-        self.tree = QTreeWidget(); self.tree.setHeaderHidden(True); self.tree.setColumnCount(2)
+        self.tree = QTreeWidget(); self.tree.setObjectName('chainTree')
+        self.tree.setHeaderHidden(True); self.tree.setColumnCount(2)
         self.tree.setIndentation(8); self.tree.setRootIsDecorated(False)
         self.tree.header().setStretchLastSection(False)
         self.tree.setColumnWidth(1, 58)
@@ -179,7 +182,10 @@ class Sidebar(QFrame):
 
     def _data_menu(self, pos):
         item = self.data.itemAt(pos)
-        if item is None or item.data(0, Qt.UserRole) is None:
+        if item is None:
+            return
+        if item.data(0, Qt.UserRole) is None:
+            self._group_menu(item, pos)
             return
         i = int(item.data(0, Qt.UserRole))
         m = QMenu(self)
@@ -195,6 +201,24 @@ class Sidebar(QFrame):
             if QMessageBox.question(self, '移除数据', f'从项目移除 {self.s.name_of(self.s.entries[i])}？\n'
                                     '原始文件不会被删除；它的出图任务一起移除。') == QMessageBox.Yes:
                 self.s.remove_entry(i)
+
+    def _group_menu(self, item, pos):
+        indices = [int(item.child(k).data(0, Qt.UserRole)) for k in range(item.childCount())
+                   if item.child(k).data(0, Qt.UserRole) is not None]
+        if not indices:
+            return
+        m = QMenu(self)
+        rm = m.addAction(f'从项目移除整组（{len(indices)} 份数据，原始文件不动）')
+        if m.exec(self.data.viewport().mapToGlobal(pos)) != rm:
+            return
+        jobs = sum(1 for f in self.s.project.figures if f.get('entry') in indices)
+        box = QMessageBox(QMessageBox.Question, '移除整组',
+                          f'从项目移除“{item.text(0)}”中的 {len(indices)} 份数据？\n'
+                          f'原始文件不会被删除；这些数据的出图任务（{jobs} 个）会一起移除。',
+                          QMessageBox.Yes | QMessageBox.Cancel, self)
+        box.setDefaultButton(QMessageBox.Cancel)
+        if box.exec() == QMessageBox.Yes:
+            self.s.remove_entries(indices)
 
     # ---- recipe ---------------------------------------------------------------------------------------------
     def _scope_changed(self):

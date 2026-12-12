@@ -30,7 +30,7 @@ class AnalysisPage(Page):
         self._entry_seen = None
         self.result = None
         self.result_key = None
-        outer = QVBoxLayout(self.center); outer.setContentsMargins(12, 12, 12, 12); outer.setSpacing(8)
+        outer = QVBoxLayout(self.center); outer.setContentsMargins(4, 8, 4, 8); outer.setSpacing(8)
         content = QWidget(); lay = QVBoxLayout(content); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(8)
         self.sub = Segmented([('global', '全局分析'), ('series', '系列汇总')], 'global')
         self.sub.changed.connect(lambda *_: self.refresh())

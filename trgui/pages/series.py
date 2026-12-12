@@ -1,6 +1,7 @@
 """Series are views over entries, with independent per-file batch results."""
 import csv
 import json
+import tempfile
 import math
 from pathlib import Path
 from uuid import uuid4
@@ -56,7 +57,7 @@ def metric_name(key):
             if prefix in ('tau', 'A'):
                 suffix = suffix.translate(str.maketrans('0123456789', '₀₁₂₃₄₅₆₇₈₉'))
             return title + suffix
-    return {'offset':'偏置', 'slope':'基线斜率', 't0':'时间零点 t₀', 'fwhm':'仪器响应半高全宽',
+    return {'offset':'偏置', 'slope':'基线斜率', 't0':'时间零点 t₀', 'fwhm':'IRF FWHM',
             'beta':'拉伸指数 β', 'k':'速率常数 k', 'base':'基线'}.get(key, key)
 
 
@@ -304,6 +305,7 @@ class SeriesPage(Page):
         self.origin_btn.setEnabled(False)
         self.csv_btn.setEnabled(bool(self.items))
         self.points, self.errors = [], []
+        graph.export_rows = None
         metric = self.metric.currentData()
         self.uncertainty.setEnabled(bool(metric and metric != 'overlay'))
         error_kind = self.uncertainty.currentData()
@@ -340,6 +342,11 @@ class SeriesPage(Page):
                 self.errors.append(standard_error(r, metric, error_kind))
             if categories:
                 graph.getAxis('bottom').setTicks([[(v,k) for k,v in categories.items()]])
+            names = {v: k for k, v in categories.items()}
+            graph.export_rows = lambda: [[axis_text(self.variable), self.metric.currentText(),
+                                          f'±1 {self.uncertainty.currentText()}' if error_kind else '误差']] + [
+                [names.get(x, x) if names else f'{x:.15g}', f'{y:.15g}', '' if se is None else f'{se:.15g}']
+                for (x, y), se in zip(self.points, self.errors)]
             bars = [(x,y,se) for (x,y),se in zip(self.points,self.errors) if se is not None]
             if bars:
                 xs, ys, err = np.asarray(bars, dtype=float).T
@@ -399,23 +406,27 @@ class SeriesPage(Page):
         folder = QFileDialog.getExistingDirectory(self.center, '系列图输出位置', str(self.s.figures_out_dir().parent))
         if not folder:
             return
-        out = Path(folder) / ('Series-' + uuid4().hex[:8])
+        # Only the figure (.opju, .png, .pdf) goes to the folder; 「导出 CSV…」 writes the table.
+        work = tempfile.TemporaryDirectory(prefix='usf-trend-', ignore_cleanup_errors=True)
         metric = self.metric.currentData()
         try:
             self.ensure_current()
             error_kind = self.uncertainty.currentData()
-            job = self.s.series_trend(self.points, out, self.variable, metric, self.units[metric],
+            job = self.s.series_trend(self.points, Path(work.name), self.variable, metric, self.units[metric],
                                       errors=self.errors if error_kind else None, error_kind=error_kind)
-            self.write_csv(out/'series.csv')
+            job.name = f'{job.name}_{uuid4().hex[:8]}'
         except (ValueError, OSError) as exc:
+            work.cleanup()
             self.note.setText(str(exc))
             return
         self.busy(True)
         def done(result):
+            work.cleanup()
             self.busy(False)
             self.note.setText('已出图 ' + str(result['run_dir']) if result['ok'] else '出图失败，请查看输出日志')
             self.note.setToolTip(result['log'])
         def failed(message):
+            work.cleanup()
             self.busy(False)
             self.note.setText(message)
-        self.s.run_async('系列出图', lambda: self.s.draw_trend(job, out), done, failed)
+        self.s.run_async('系列出图', lambda: self.s.draw_trend(job, folder), done, failed)

@@ -23,8 +23,10 @@ from __future__ import annotations
 import csv
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 import numpy as np
@@ -393,27 +395,46 @@ def write_jobs(jobs: list[FigureJob], path) -> Path:
     return path
 
 
+FIGURE_FILES = ('.opju', '.png', '.pdf')
+
+
 def run_jobs(jobs: list[FigureJob], out_dir, plotting: Plotting | None = None, workers: int | None = None,
              timeout: float | None = None) -> dict:
-    """Draw the jobs with NatureStyle (Origin). Returns dict(ok, failed, run_dir, log). Blocks until done."""
+    """Draw the jobs with NatureStyle (Origin). Returns dict(ok, failed, run_dir, log, files). Blocks until done.
+
+    NatureStyle works in a temporary folder (jobs.json, its run folder, _work, batch_log.csv); only the finished
+    figures (.opju, .png, .pdf) are moved to out_dir, replacing earlier versions of the same name."""
     plotting = plotting or Plotting.from_env()
     problems = plotting.problems()
     if problems:
         raise RuntimeError('; '.join(problems))
     out_dir = Path(out_dir).resolve(); out_dir.mkdir(parents=True, exist_ok=True)
-    spec = write_jobs(jobs, out_dir / 'jobs.json')
-    cmd = [str(plotting.python), str(HERE / 'ns_runner.py'), str(plotting.naturestyle), str(spec), str(out_dir)]
-    if workers:
-        cmd.append(str(workers))
-    env = dict(os.environ, PYTHONIOENCODING='utf-8')
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', env=env,
-                          timeout=timeout, cwd=str(plotting.naturestyle),
-                          creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-    result = dict(ok=False, failed=[j.name for j in jobs], run_dir=None, log=proc.stdout[-4000:] + proc.stderr[-4000:])
-    for line in reversed(proc.stdout.splitlines()):
-        if line.startswith('TRSTUDIO_RESULT '):
-            result.update(json.loads(line[len('TRSTUDIO_RESULT '):]))
-            break
+    with tempfile.TemporaryDirectory(prefix='usf-figures-', ignore_cleanup_errors=True) as tmp:
+        work = Path(tmp)
+        spec = write_jobs(jobs, work / 'jobs.json')
+        cmd = [str(plotting.python), str(HERE / 'ns_runner.py'), str(plotting.naturestyle), str(spec), str(work)]
+        if workers:
+            cmd.append(str(workers))
+        env = dict(os.environ, PYTHONIOENCODING='utf-8')
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', env=env,
+                              timeout=timeout, cwd=str(plotting.naturestyle),
+                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        result = dict(ok=False, failed=[j.name for j in jobs], run_dir=None,
+                      log=proc.stdout[-4000:] + proc.stderr[-4000:], files=[])
+        for line in reversed(proc.stdout.splitlines()):
+            if line.startswith('TRSTUDIO_RESULT '):
+                result.update(json.loads(line[len('TRSTUDIO_RESULT '):]))
+                break
+        run_dir = Path(result['run_dir']) if result.get('run_dir') else work
+        for path in sorted(run_dir.glob('*')) if run_dir.is_dir() else []:
+            if path.suffix.lower() in FIGURE_FILES:
+                target = out_dir / path.name
+                os.replace(path, target) if path.drive == target.drive else shutil.move(str(path), str(target))
+                result['files'].append(str(target))
+        log = run_dir / 'batch_log.csv'
+        if result.get('failed') and log.is_file():
+            result['log'] += '\n' + log.read_text(encoding='utf-8-sig', errors='replace')[-4000:]
+        result['run_dir'] = str(out_dir)
     return result
 
 

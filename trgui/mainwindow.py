@@ -38,7 +38,7 @@ class MainWindow(QMainWindow):
         outer.addWidget(self._topbar())
         self.columns = body = QSplitter(Qt.Horizontal)
         body.setChildrenCollapsible(False)
-        body.setHandleWidth(5)
+        body.setHandleWidth(4)
         self.sidebar = Sidebar(self.s)
         self.sidebar.stepClicked.connect(self.open_step)
         body.addWidget(self.sidebar)
@@ -105,7 +105,10 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.ds_label, 1)
         self.tpl_chip = QLabel(); self.tpl_chip.setObjectName('chipTpl')
         self.badge = QLabel(); self.badge.setObjectName('badge')
-        lay.addWidget(self.tpl_chip); lay.addWidget(self.badge)
+        for chip in (self.tpl_chip, self.badge):
+            # Natural height, centred: a Preferred label would stretch to the full bar height.
+            chip.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+            lay.addWidget(chip, 0, Qt.AlignVCenter)
         self.pane_buttons = QWidget()
         row = QHBoxLayout(self.pane_buttons)
         row.setContentsMargins(0, 0, 0, 0)

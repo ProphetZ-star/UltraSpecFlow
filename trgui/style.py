@@ -29,7 +29,9 @@ QMainWindow, #canvas {{ background: {CANVAS}; }}
 #topbar {{ background: #ffffff; border-bottom: 1px solid {LINE}; }}
 #sidebar, #rightpanel {{ background: #ffffff; }}
 #sidebar {{ border-right: 1px solid {LINE}; }}
-#sidebarHeader {{ background: #f0f4fa; border-bottom: 1px solid #dce5f1; min-height: 36px; }}
+#sidebarHeader {{ background: #f0f4fa; border: 1px solid #e2eaf5; border-radius: 6px; min-height: 32px; }}
+#sidebarPane[divider="true"] {{ border-top: 1px solid {LINE}; }}
+#chainTree::item {{ border-radius: 0px; }}
 #sidebarMark {{ background: {ACCENT}; border-radius: 1px; }}
 #sidebarTitle {{ font-size: 10pt; font-weight: 700; color: #233b5b; }}
 #sidebarHint {{ color: #64748b; font-size: 8.5pt; padding: 1px 3px; }}
@@ -50,8 +52,8 @@ QMainWindow, #canvas {{ background: {CANVAS}; }}
 #warn {{ font-size: 8.5pt; color: {WARN}; background: {WARN_TINT}; border-radius: 5px; padding: 6px 8px; }}
 #bad {{ font-size: 8.5pt; color: {BAD}; background: {BAD_TINT}; border-radius: 5px; padding: 6px 8px; }}
 #good {{ font-size: 8.5pt; color: {GOOD}; }}
-#badge {{ font-size: 8pt; font-weight: 600; color: {WARN}; background: {WARN_TINT}; border-radius: 8px; padding: 1px 7px; }}
-#chipTpl {{ font-size: 8.5pt; color: {TEXT_2}; background: {FIELD}; border-radius: 10px; padding: 2px 10px; }}
+#badge {{ font-size: 8pt; font-weight: 600; color: {WARN}; background: {WARN_TINT}; border: 1px solid #efd9b0; border-radius: 5px; padding: 2px 7px; }}
+#chipTpl {{ font-size: 8.5pt; color: #4f5966; background: #f6f8fb; border: 1px solid #e2e5ea; border-radius: 5px; padding: 2px 8px; }}
 #hr {{ background: {LINE}; max-height: 1px; min-height: 1px; }}
 
 QPushButton {{ background: #ffffff; border: 1px solid #d5d9e0; border-radius: 5px; padding: 4px 12px; min-height: 18px; }}

@@ -2,6 +2,7 @@
 form that edits a processing step's parameters."""
 from __future__ import annotations
 
+import math
 import re
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
@@ -138,6 +139,47 @@ def fmt(v, digits=4) -> str:
     if v != v:
         return '—'
     return f'{v:.{digits}g}'
+
+
+def concise(value) -> str:
+    """Short display of a number: 5 significant digits, no exponent in the usual range, no trailing zeros."""
+    v = float(value)
+    if not math.isfinite(v):
+        return f'{v:g}'
+    a = abs(v)
+    if a == 0:
+        return '0'
+    if a < 1e-4:
+        return f'{v:.5g}'
+    s = f'{v:.{max(0, 4 - math.floor(math.log10(a)))}f}'
+    if '.' in s:
+        s = s.rstrip('0').rstrip('.')
+    return '0' if s == '-0' else s
+
+
+class NumberEdit(QLineEdit):
+    """A number field. A value the program puts in is shown short (see concise) with the leading digits in view;
+    text() still returns that exact value until the user edits the field, so settings and keys keep full precision."""
+
+    def __init__(self, text=''):
+        super().__init__()
+        self._exact = None
+        self.setText(text)
+
+    def setText(self, text):
+        text = '' if text is None else str(text)
+        try:
+            shown = concise(text.strip().replace('−', '-')) if text.strip() else text
+        except ValueError:
+            shown = text
+        self._exact = (shown, text) if shown != text else None
+        super().setText(shown)
+        self.setToolTip(f'精确值：{text}' if self._exact else '')
+        self.setCursorPosition(0)
+
+    def text(self) -> str:
+        shown = super().text()
+        return self._exact[1] if self._exact and shown == self._exact[0] else shown
 
 
 def parse_float(text: str, optional=False):

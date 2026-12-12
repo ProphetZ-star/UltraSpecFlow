@@ -31,7 +31,7 @@ class PrePage(Page):
         self.view_after = False
         self.chirp_pts = None          # (wl, t0, strength) from estimate_chirp
         self.chirp_keep = None
-        outer = QVBoxLayout(self.center); outer.setContentsMargins(12, 12, 12, 12); outer.setSpacing(8)
+        outer = QVBoxLayout(self.center); outer.setContentsMargins(4, 8, 4, 8); outer.setSpacing(8)
         content = QWidget(); lay = QVBoxLayout(content); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(8)
 
         head = QWidget(); hl = QHBoxLayout(head); hl.setContentsMargins(4, 0, 0, 0); hl.setSpacing(8)

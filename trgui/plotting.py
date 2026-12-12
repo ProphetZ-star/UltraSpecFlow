@@ -5,11 +5,14 @@ time scale, columns evenly spaced in wavelength. Values under the cursor are rea
 """
 from __future__ import annotations
 
+import csv
+from pathlib import Path
+
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import QMenu, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFileDialog, QMenu, QVBoxLayout, QWidget
 
 from . import style
 
@@ -204,6 +207,61 @@ def _single_frame(view):
     align()
 
 
+def _axis_title(axis) -> str:
+    text = axis.labelText or ''
+    return text + (f' ({axis.labelUnits})' if axis.labelUnits else '')
+
+
+def _number(v) -> str:
+    v = float(v)
+    return f'{v:.15g}' if np.isfinite(v) else ''
+
+
+def plot_rows(plot: pg.PlotItem) -> list[list]:
+    """What the plot shows, as CSV rows. A view can supply plot.export_rows; otherwise every visible curve
+    gives an x and a y column, in the data's own units (time axes are mapped back from the display scale)."""
+    custom = getattr(plot, 'export_rows', None)
+    if custom is not None:
+        return custom()
+    x_title = _axis_title(plot.getAxis('bottom')) or 'x'
+    y_title = _axis_title(plot.getAxis('left')) or 'y'
+    to_data = getattr(plot, 'x_from_view', None)
+    headers, columns = [], []
+    for k, item in enumerate(plot.listDataItems(), 1):
+        if not item.isVisible():
+            continue
+        x, y = (item.xData, item.yData) if hasattr(item, 'xData') else item.getData()
+        if x is None or y is None or len(x) == 0:
+            continue
+        x = np.asarray(x, float)
+        if to_data is not None:
+            x = np.asarray(to_data(x), float)
+        name = item.name() if hasattr(item, 'name') and item.name() else f'曲线 {k}'
+        headers += [f'{x_title} · {name}', f'{y_title} · {name}']
+        columns += [x, np.asarray(y, float)]
+    if not columns:
+        return []
+    n = max(len(c) for c in columns)
+    return [headers] + [[_number(c[r]) if r < len(c) else '' for c in columns] for r in range(n)]
+
+
+def export_plot_csv(plot: pg.PlotItem, parent=None):
+    rows = plot_rows(plot)
+    if len(rows) < 2:
+        return None
+    path, _ = QFileDialog.getSaveFileName(parent, '导出当前显示数据', str(Path.home() / 'Documents' / '图表数据.csv'),
+                                          'CSV (*.csv)')
+    if path:
+        write_rows(path, rows)
+    return path or None
+
+
+def write_rows(path, rows):
+    # utf-8 with BOM: Excel and Origin read the Chinese headers directly.
+    with open(path, 'w', newline='', encoding='utf-8-sig') as f:
+        csv.writer(f).writerows(rows)
+
+
 def styled_plot(plot: pg.PlotItem, x_title='', y_title=''):
     plot.showGrid(x=False, y=False)
     _single_frame(plot.vb)
@@ -236,6 +294,8 @@ def styled_plot(plot: pg.PlotItem, x_title='', y_title=''):
         if plot.context_actions:
             plot.context_actions(menu, plot.vb.mapSceneToView(ev.scenePos()))
             menu.addSeparator()
+        export = menu.addAction('导出当前显示数据为 CSV…', lambda: export_plot_csv(plot, plot.getViewWidget()))
+        export.setEnabled(len(plot_rows(plot)) > 1)
         menu.addAction('还原默认显示', plot.reset_view)
         menu.popup(ev.screenPos().toPoint() if hasattr(ev.screenPos(), 'toPoint') else ev.screenPos())
         ev.accept()
@@ -291,6 +351,7 @@ class MapView(QWidget):
         box_and_pan(self.plot.vb)
         self.split = split_marker(self.plot, 0)
         self.plot.reset_view = self.restore_view
+        self.plot.export_rows = self.export_rows
         self.image = pg.ImageItem()
         self.plot.addItem(self.image)
         self.bar = None
@@ -358,6 +419,16 @@ class MapView(QWidget):
         self.default_rect = rect
         self.plot.vb.setLimits(xMin=rect.left(), xMax=rect.right(), yMin=rect.top(), yMax=rect.bottom())
         self.restore_view()
+
+    def export_rows(self):
+        """The shown matrix: first row the spectral axis, first column the delays (data units)."""
+        ds = self.ds
+        if ds is None or self.default_rect is None:
+            return []
+        z = np.asarray(ds.z, float)
+        corner = f'延时 ({ds.t_unit}) \\ {spectral_title(ds.wl_unit)}'
+        return ([[corner] + [_number(w) for w in ds.wl]]
+                + [[_number(t)] + [_number(v) for v in row] for t, row in zip(ds.t, z)])
 
     def restore_view(self):
         if self.default_rect is not None:
@@ -440,6 +511,8 @@ class CurvePlot(pg.PlotWidget):
         self.time_axis = time_axis
         self.split = split_marker(self, 90) if time_axis else None
         styled_plot(self.getPlotItem(), x_title, y_title)
+        if time_axis:
+            self.getPlotItem().x_from_view = self.scale.inv
         self.zero = pg.InfiniteLine(angle=0, pen=pg.mkPen('#c9ced6', width=1)); self.addItem(self.zero, ignoreBounds=True)
         self.marker = pg.InfiniteLine(angle=90, pen=pg.mkPen('#1c2430', width=1, style=Qt.DashLine))
         self.addItem(self.marker, ignoreBounds=True); self.marker.hide()

@@ -276,13 +276,28 @@ class Session(QObject):
         return entry
 
     def remove_entry(self, index: int):
-        entry = self.entries.pop(index)
-        self.fits.pop(id(entry), None); self.globals.pop(id(entry), None)
-        self.project.figures = [f for f in self.project.figures if f.get('entry') != index]
+        self.remove_entries([index])
+
+    def remove_entries(self, indices):
+        """Remove several entries at once; their figure jobs go too and the others are renumbered."""
+        gone = sorted({int(i) for i in indices if 0 <= int(i) < len(self.entries)})
+        if not gone:
+            return
+        current = self.entries[self.index] if 0 <= self.index < len(self.entries) else None
+        for i in gone:
+            entry = self.entries[i]
+            self.fits.pop(id(entry), None); self.globals.pop(id(entry), None)
+        keep = [i for i in range(len(self.entries)) if i not in set(gone)]
+        new_index = {old: new for new, old in enumerate(keep)}
+        self.entries[:] = [self.entries[i] for i in keep]
+        self.project.figures = [f for f in self.project.figures if f.get('entry') not in set(gone)]
         for f in self.project.figures:
-            if f.get('entry', -1) > index:
-                f['entry'] -= 1
-        self.index = min(self.index, len(self.entries) - 1)
+            if f.get('entry') in new_index:
+                f['entry'] = new_index[f['entry']]
+        if current is not None and any(e is current for e in self.entries):
+            self.index = next(i for i, e in enumerate(self.entries) if e is current)
+        else:
+            self.index = min(gone[0], len(self.entries) - 1)
         self.dirty = True
         self.entriesChanged.emit(); self.currentChanged.emit(); self.figuresChanged.emit()
 
