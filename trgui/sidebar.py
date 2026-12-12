@@ -15,7 +15,7 @@ from trcore.steps import STAGES, STAGE_TITLES, STEPS, STEP_ORDER
 from . import style
 from .widgets import Segmented, label, sec
 
-SERIES_TITLES = {'fluence': '通量', 'temperature': '温度', 'power': '功率', '': ''}
+from .session import AXES, display, group_entries
 
 
 def step_detail(step: str, p: dict, wl_unit: str = 'nm') -> str:
@@ -130,22 +130,22 @@ class Sidebar(QFrame):
 
     def refresh_data(self):
         self.data.clear()
-        groups = {}
-        for i, e in enumerate(self.s.entries):
-            key = e.series or ''
-            if key not in groups:
-                title = f'系列 · {SERIES_TITLES.get(key, key)}' if key else '数据'
-                g = QTreeWidgetItem([title]); g.setFlags(Qt.ItemIsEnabled)
-                g.setForeground(0, QBrush(QColor(style.TEXT_2)))
-                f = g.font(0); f.setPointSizeF(8.5); g.setFont(0, f)
-                self.data.addTopLevelItem(g); groups[key] = g
-            unit = {'fluence': ' µJ cm⁻²', 'temperature': ' K', 'power': ' mW'}.get(key, '')
-            extra = f'  ·  {e.series_value:g}{unit}' if e.series_value is not None else ''
-            it = QTreeWidgetItem([self.s.name_of(e) + extra]); it.setData(0, Qt.UserRole, i)
-            it.setToolTip(0, e.source)
-            groups[key].addChild(it)
-            if i == self.s.index:
-                self.data.setCurrentItem(it)
+        for axis, title, items in group_entries(self.s.entries):
+            g = QTreeWidgetItem([title])
+            g.setToolTip(0, title)
+            g.setFlags(Qt.ItemIsEnabled)
+            g.setForeground(0, QBrush(QColor(style.TEXT_2)))
+            f = g.font(0); f.setPointSizeF(8.5); g.setFont(0, f)
+            self.data.addTopLevelItem(g)
+            for i, value in items:
+                e = self.s.entries[i]
+                prefix = f'{display(value)} {AXES[axis][2]}  ·  ' if axis else ''
+                it = QTreeWidgetItem([prefix + self.s.name_of(e)])
+                it.setData(0, Qt.UserRole, i)
+                it.setToolTip(0, e.source)
+                g.addChild(it)
+                if i == self.s.index:
+                    self.data.setCurrentItem(it)
         self.data.expandAll()
         if not self.s.entries:
             it = QTreeWidgetItem(['（还没有数据：在“导入”页添加）']); it.setFlags(Qt.NoItemFlags)

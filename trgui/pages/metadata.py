@@ -1,0 +1,197 @@
+"""Transactional metadata editor shared by the queue and imported project."""
+from pathlib import Path
+import json
+
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtWidgets import (QAbstractItemView, QPushButton, QComboBox, QDialog, QInputDialog, QLineEdit,
+                               QTableWidget, QTableWidgetItem, QVBoxLayout)
+from ..session import (AXES, FIELDS, UNITS, DEFAULT_PATTERN, convert, display, parse_name,
+                           point, suggested)
+from ..widgets import button, hbox, label, sec
+
+CHOICES = [('auto', '自动推荐'), ('', '不分系列')] + [(a, v[1] + '系列') for a, v in AXES.items()]
+
+
+def field_label(k):
+    return FIELDS[k] + (f' ({UNITS[k]})' if UNITS.get(k) else '')
+
+
+def resolve(rows, choice):
+    auto = suggested([(r['kind'], r['meta']) for r in rows])
+    out = []
+    for r, prediction in zip(rows, auto):
+        axis = r.get('axis', '') if choice == 'keep' else choice
+        if axis == 'auto':
+            axis = prediction
+        out.append(axis if point(r['meta'], axis) not in (None, '') else '')
+    return out
+
+
+class MetadataDialog(QDialog):
+    def __init__(self, parent, rows, choice='auto'):
+        super().__init__(parent)
+        self.setWindowTitle('文件名与实验条件')
+        self.resize(1120, 570)
+        self.rows = [dict(r, meta=dict(r['meta']), notes=list(r.get('notes', []))) for r in rows]
+        self.prefs = QSettings('TR Studio', 'FilenameTemplates')
+        try:
+            self.patterns = json.loads(self.prefs.value('patterns', '{}'))
+            if not isinstance(self.patterns, dict):
+                self.patterns = {}
+        except (ValueError, TypeError):
+            self.patterns = {}
+        outer = QVBoxLayout(self)
+        self.names = QComboBox()
+        self.names.addItem('自动识别', '')
+        self.names.addItem('命名示例', DEFAULT_PATTERN)
+        for name, pattern in self.patterns.items():
+            self.names.addItem(name, pattern)
+        self.pattern = QLineEdit()
+        self.pattern.setPlaceholderText('留空按单位识别，或选择命名示例后编辑')
+        self.pattern.setToolTip('可用字段：' + ' '.join('{' + n + '}' for n in FIELDS.values()))
+        self.names.currentIndexChanged.connect(lambda: self.pattern.setText(self.names.currentData()))
+        outer.addWidget(hbox(sec('命名模板'), self.names, self.pattern,
+                             button('保存模板…', '', self.save_pattern),
+                             button('重新识别选中行', '', self.parse)))
+        outer.addWidget(label('双击改单项，按 Ctrl 或 Shift 多选。重新识别将替换选中行的实验条件，取消可放弃本次修改。'
+                              '  µJ 表示能量，通量建议写 µJcm2。', 'quiet', wrap=True))
+        self.table = QTableWidget(len(rows), len(FIELDS)+3)
+        self.table.setHorizontalHeaderLabels(['文件', '分组预览', '核对提示', *map(field_label, FIELDS)])
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setColumnWidth(0, 218)
+        self.table.setColumnWidth(1, 86)
+        self.table.setColumnWidth(2, 170)
+        self.table.setColumnWidth(3, 125)
+        outer.addWidget(self.table, 1)
+        self.field = QComboBox()
+        for k in FIELDS:
+            self.field.addItem(field_label(k), k)
+        self.value = QLineEdit()
+        self.value.setPlaceholderText('空值可清除')
+        self.value.setMaximumWidth(145)
+        self.choice = QComboBox()
+        if choice == 'keep':
+            self.choice.addItem('保留各自分组', 'keep')
+        for k, text in CHOICES:
+            self.choice.addItem(text, k)
+        self.choice.setCurrentIndex(self.choice.findData(choice))
+        self.choice.currentIndexChanged.connect(self.preview)
+        outer.addWidget(hbox(self.field, self.value, button('填写选中行', '', self.apply_selection),
+                             None, label('系列变量'), self.choice))
+        self.note = label('', 'warn', wrap=True)
+        footer = hbox(self.note, button('取消', '', self.reject), button('确认', 'primary', self.accept))
+        footer.layout().setStretch(0, 1)
+        outer.addWidget(footer)
+        self.table.itemChanged.connect(self.edited)
+        for i in range(len(rows)):
+            self.render(i)
+        self.preview()
+        self.table.setColumnHidden(2, not any(r['notes'] for r in rows))
+        self.table.selectAll()
+        for b in self.findChildren(QPushButton):
+            b.setAutoDefault(False)
+
+    def selected(self):
+        return [r.row() for r in self.table.selectionModel().selectedRows()]
+
+    def render(self, i):
+        self.table.blockSignals(True)
+        r = self.rows[i]
+        vals = [Path(r['path']).name, '', ' · '.join(r['notes']), *(display(r['meta'].get(k)) for k in FIELDS)]
+        for col, value in enumerate(vals):
+            item = QTableWidgetItem(value)
+            item.setToolTip(r['path'] if col == 0 else value)
+            if col < 3:
+                item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+            self.table.setItem(i, col, item)
+        self.table.blockSignals(False)
+
+    def preview(self):
+        self.axes = resolve(self.rows, self.choice.currentData())
+        self.table.blockSignals(True)
+        for i, a in enumerate(self.axes):
+            item = self.table.item(i, 1)
+            item.setText(AXES[a][1] + '系列' if a else '未分组')
+        self.table.blockSignals(False)
+        n = len(self.axes)
+        count = self.axes.count('')
+        note = f'{n} 份数据，{count} 份未分组。'
+        if count:
+            note += '请补齐条件或选择系列变量。'
+        if any(r['notes'] for r in self.rows):
+            note += '鼠标悬停可查看完整核对提示。'
+        self.note.setText(note)
+
+    def set_value(self, i, key, value):
+        meta = self.rows[i]['meta']
+        if value is None:
+            meta.pop(key, None)
+        else:
+            meta[key] = value
+        self.table.blockSignals(True)
+        item = self.table.item(i, list(FIELDS).index(key)+3)
+        item.setText(display(value))
+        item.setToolTip(display(value))
+        self.table.blockSignals(False)
+
+    def edited(self, item):
+        i, k = item.row(), list(FIELDS)[item.column()-3]
+        try:
+            self.set_value(i, k, convert(k, item.text()))
+        except ValueError as exc:
+            self.set_value(i, k, self.rows[i]['meta'].get(k))
+            self.note.setText(str(exc) + '，已恢复原值')
+            return
+        self.preview()
+
+    def apply_selection(self):
+        k = self.field.currentData()
+        try:
+            value = convert(k, self.value.text())
+        except ValueError as exc:
+            self.note.setText(str(exc))
+            return
+        if not self.selected():
+            self.note.setText('请先选中行')
+            return
+        for i in self.selected():
+            self.set_value(i, k, value)
+        self.table.scrollToItem(self.table.item(i, list(FIELDS).index(k)+3))
+        self.preview()
+
+    def parse(self):
+        selected = self.selected()
+        if not selected:
+            self.note.setText('请先选中行')
+            return
+        for i in selected:
+            r = self.rows[i]
+            try:
+                meta, notes = parse_name(r['path'], self.pattern.text())
+                r.update(meta={**{k:v for k,v in r['meta'].items() if k not in FIELDS}, **meta}, notes=notes)
+            except ValueError as exc:
+                r['notes'] = [str(exc) + '，保留原值']
+            self.render(i)
+        self.table.setColumnHidden(2, not any(r['notes'] for r in self.rows))
+        self.preview()
+
+    def save_pattern(self):
+        pattern = self.pattern.text().strip()
+        if not pattern:
+            self.note.setText('请先填写命名模板')
+            return
+        try:
+            parse_name(self.rows[self.selected()[0] if self.selected() else 0]['path'], pattern)
+        except ValueError as exc:
+            self.note.setText(str(exc) + '，请先选中符合模板的样本')
+            return
+        name, ok = QInputDialog.getText(self, '保存到本机', '模板名')
+        if ok and name.strip():
+            name = name.strip()
+            if self.names.findText(name) >= 0:
+                self.note.setText('模板名已使用，请换一个名称')
+                return
+            self.patterns[name] = pattern
+            self.prefs.setValue('patterns', json.dumps(self.patterns, ensure_ascii=False))
+            self.names.addItem(name, pattern)
+            self.names.setCurrentIndex(self.names.count()-1)

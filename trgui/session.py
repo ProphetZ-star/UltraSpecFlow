@@ -20,6 +20,8 @@ import traceback
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
 from trcore import export
+from trcore.series import (AXES, FIELDS, UNITS, DEFAULT_PATTERN, axis_text, convert, display,
+                           group_entries, kind_key, parse_name, point, suggested)
 from trcore.peaks import fit_peaks
 from trcore.slices import spectrum
 from trcore.fit import fit_rounds
@@ -612,6 +614,87 @@ class Session(QObject):
 
     def export_peaks(self, result, path):
         export.peak_table(result, self.processed(), path)
+
+    # ---- series: fit snapshots, independent of each entry's interactive fit ----
+    def update_metadata(self, edits):
+        changed = False
+        for e, meta, axis in edits:
+            value = point(meta, axis)
+            if value is None and axis == e.series:
+                value = e.series_value
+            numeric = value if isinstance(value, (int, float)) else None
+            if (e.meta, e.series, e.series_value) != (meta, axis, numeric):
+                e.meta, e.series, e.series_value = dict(meta), axis, numeric
+                changed = True
+        if changed:
+            self.dirty = True
+            self.entriesChanged.emit()
+            self.figuresChanged.emit()
+
+    series_trend = staticmethod(export.series_trend)
+
+    @staticmethod
+    def draw_trend(job, folder):
+        return export.run_jobs([job], folder, workers=1)
+
+    def series_plan(self, indices, mode, settings):
+        """Freeze all inputs on the GUI thread. The worker uses neither GUI state nor session caches."""
+        if mode not in ('fit', 'peaks') or not settings.get('wl_unit'):
+            raise ValueError('请先在拟合页完成一次带光谱单位的拟合')
+        rows = []
+        for i in indices:
+            e = self.entries[i]
+            rows.append((e, self.data_key(e, settings), e.path(self.project.base),
+                         copy.deepcopy(e), self.recipe(e)))
+        return mode, copy.deepcopy(settings), rows
+
+    @classmethod
+    def calculate_series(cls, plan):
+        mode, settings, rows = plan
+        out = []
+        for _, key, path, entry, recipe in rows:
+            try:
+                ds = cls.read_source(path, entry.importer, entry.import_options)
+                if entry.sha256 and ds.meta['source_sha256'] != entry.sha256:
+                    raise ValueError('文件内容已变，请核对后重导')
+                ds = ds.with_(meta={**ds.meta, **entry.meta})
+                skip = ('svd_denoise',) if mode == 'fit' and settings.get('skip_svd', True) else ()
+                ds = recipe.apply(ds, skip=skip)
+                if settings['wl_unit'] != ds.wl_unit:
+                    raise ValueError('光谱单位不一致，请统一后运行')
+                if mode == 'peaks':
+                    result = cls.run_peaks(ds, settings)
+                    extra = dict(actual_delay=result.delay, rows=result.rows, stderr=result.errors, chi=result.chi)
+                else:
+                    result = cls.run_fit(ds, settings)
+                    extra = dict(stderr=result.stderr, round_se=result.round_se, chi=result.chi2_red)
+                record = _plain(dict(key=key, settings=settings, values=result.values, warnings=result.warnings,
+                                     weighted=result.weighted, signal=ds.signal.name, unit=ds.signal.unit,
+                                     wl_unit=ds.wl_unit, **extra))
+                curve = (result.t, result.y) if mode == 'fit' else None
+                out.append((record, curve))
+            except Exception as exc:
+                out.append((dict(key=key, settings=settings, error=str(exc)), None))
+        return out
+
+    def store_series(self, plan, results):
+        mode, settings, rows = plan
+        live = {id(e) for e in self.entries}
+        if len(results) != len(rows) or any(id(e) not in live or key != self.data_key(e, settings)
+                                            for e, key, *_ in rows):
+            raise ValueError('计算期间数据或设置已变，请重新运行')
+        for (e, *_), (record, _) in zip(rows, results):
+            e.analysis = dict(e.analysis or {})
+            e.analysis['series_' + mode] = record
+        self.dirty = True
+
+    def series_record(self, entry, mode):
+        record = (entry.analysis or {}).get('series_' + mode)
+        if not record:
+            return dict(error='待计算')
+        if self.data_key(entry, record['settings']) != record['key']:
+            return dict(error='已过期，请重新运行')
+        return record
 
     def record_peaks(self, settings, result):
         self.entry.analysis = dict(self.entry.analysis or {})

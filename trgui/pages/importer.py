@@ -12,7 +12,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QFrame
                                QLineEdit, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from trcore.io import load, importer_for
-from trcore.project import guess_series
+from ..session import AXES, FIELDS, convert, display, parse_name, point
+from .metadata import CHOICES, MetadataDialog, field_label, resolve
 
 from .. import style
 from ..plotting import MapView
@@ -23,7 +24,6 @@ from .base import Page
 
 SIGNALS = [('TA · ΔA (mOD)', 'TA', 'ΔA', 'mOD'), ('TA · ΔA (OD)', 'TA', 'ΔA', 'OD'), ('TA · ΔT/T', 'TA', 'ΔT/T', ''),
            ('TRPL · PL (counts s⁻¹)', 'TRPL', 'PL intensity', 'counts s⁻¹'), ('TRPL · PL (a.u.)', 'TRPL', 'PL intensity', 'a.u.')]
-SERIES = [('', '不分系列'), ('fluence', '通量系列（按通量排序）'), ('temperature', '温度系列'), ('power', '功率系列')]
 FILTER = '时间分辨数据 (*.h5 *.hdf5 *.csv *.txt *.dat *.tsv);;所有文件 (*)'
 
 
@@ -63,7 +63,10 @@ class ImportPage(Page):
         lay.addWidget(DropZone(self.add_files, self.pick_files))
 
         self.queue = Card('')
-        head = hbox(sec('待导入'), None, button('移除选中', 'small', self.remove_selected),
+        self.recognize = checkbox('识别文件名', True)
+        self.recognize.setToolTip('添加新文件时自动填写实验条件')
+        head = hbox(sec('待导入'), self.recognize, button('元数据与系列…', 'small', self.metadata),
+                    None, button('移除选中', 'small', self.remove_selected),
                     button('清空队列', 'small', self.clear_queue), margins=(10, 6, 8, 4))
         self.queue.add(head, 0)
         self.table = QTableWidget(0, 5)
@@ -92,8 +95,8 @@ class ImportPage(Page):
         self.pv_error = label('', 'bad', wrap=True); self.pv_error.hide()
         for w in (self.pv_name, self.pv_summary, self.pv_log, self.pv_error):
             il.addWidget(w)
-        il.addWidget(label('表中的通量、温度从文件名识别，可直接改。识别不对时在右侧改格式、信号类型或轴方向，'
-                           '预览立即按新设置重读。导入只读取文件，不会修改它。', 'quiet', wrap=True))
+        self.pv_meta = label('', 'quiet', wrap=True)
+        il.addWidget(self.pv_meta)
         il.addStretch(1)
         info.setMinimumWidth(260)
         self.pv_map = MapView(compact=True)
@@ -145,7 +148,7 @@ class ImportPage(Page):
         self.kerr_fields.append(p.add(label('这三项需要单帧数据，所以在导入时完成；阈值存进项目，改了会重读原始帧。'
                     '扣背景和除 R(λ) 在处理链的“仪器校正”里。', 'quiet', wrap=True)))
         p.add(hr())
-        p.add(sec('元数据 · 应用到这次导入的全部文件'))
+        p.add(sec('批量补空 · 保留每个文件已有的值'))
         self.sample = QLineEdit(); p.add(field('样品', self.sample))
         self.excitation = QLineEdit(); self.excitation.setPlaceholderText('如 515')
         self.polar = QComboBox()
@@ -153,9 +156,10 @@ class ImportPage(Page):
             self.polar.addItem(t or '（不填）', t)
         p.add(hbox(field('激发 (nm)', self.excitation), field('偏振', self.polar)))
         self.series = QComboBox()
-        for key, text in SERIES:
+        for key, text in CHOICES:
             self.series.addItem(text, key)
         p.add(field('加入系列', self.series))
+        self.series.currentIndexChanged.connect(self.metadata_preview)
         self.template = QComboBox()
         p.add(field('处理链', self.template))
         p.add(button('应用到同类文件', '', self.apply_to_kind))
@@ -196,17 +200,47 @@ class ImportPage(Page):
             path = str(Path(path).resolve())
             if path in known or not Path(path).is_file():
                 continue
-            g = guess_series(path)
-            self.rows.append(dict(path=path, fmt='auto', opts={}, flu=g.get('fluence_uJcm2'), temp=g.get('temperature_K'),
-                                  power=g.get('power_mW'), exc=g.get('excitation_nm'), pol=g.get('polarization'),
-                                  status='就绪', error=''))
+            known.add(path)
+            meta, notes = parse_name(path) if self.recognize.isChecked() else ({}, [])
+            self.rows.append(dict(path=path, fmt='auto', opts={}, meta=meta, notes=notes, status='就绪', error=''))
         self.fill_table()
         if self.rows and not self.table.selectedItems():
             self.table.selectRow(len(self.rows) - 1)
-        if any(r.get('exc') for r in self.rows) and not self.excitation.text():
-            self.excitation.setText(f'{[r["exc"] for r in self.rows if r.get("exc")][0]:g}')
-        if any(r.get('flu') is not None for r in self.rows) and not self.series.currentData():
-            self.series.setCurrentIndex(self.series.findData('fluence'))
+        self.metadata_preview()
+
+    def queue_rows(self):
+        return [r for r in self.rows if r['status'] != '已导入' and not r.get('target')]
+
+    def metadata(self):
+        rows = self.queue_rows()
+        if not rows:
+            self.s.message.emit('请先加入新文件，已导入的数据请在分析 → 系列汇总中修改')
+            return
+        dialog = MetadataDialog(self.center, self.with_kind(rows), self.series.currentData())
+        if dialog.exec():
+            for r, edited in zip(rows, dialog.rows):
+                r.update(meta=edited['meta'], notes=edited['notes'])
+            self.series.setCurrentIndex(self.series.findData(dialog.choice.currentData()))
+            self.fill_table()
+            self.metadata_preview()
+        dialog.deleteLater()
+
+    def with_kind(self, rows):
+        return [dict(r, kind=(r['fmt'] if r['fmt'] != 'auto' else importer_for(r['path']),
+                              r['opts'].get('kind', 'TA'))) for r in rows]
+
+    def metadata_preview(self):
+        r = self._selected()
+        if not r:
+            self.pv_meta.clear()
+            return
+        info = '  ·  '.join(f'{field_label(k)} {display(r["meta"][k])}' for k in FIELDS if k in r['meta'])
+        rows = self.queue_rows()
+        if r in rows:
+            axis = resolve(self.with_kind(rows), self.series.currentData())[rows.index(r)]
+            info = ('建议按' + AXES[axis][1] + '分组' if axis else '未分组') + '  ·  ' + info
+        self.pv_meta.setText((info or '可在“元数据与系列”中填写实验条件') +
+                             ('\n' + '，'.join(r['notes']) if r['notes'] else ''))
 
     def _manual_width(self, column, old, new):
         if column == 0 and not getattr(self, '_resizing', False):
@@ -226,11 +260,11 @@ class ImportPage(Page):
         for i, r in enumerate(self.rows):
             imp = self.importer(r['path'])
             kind = self.kind_text(r['path'])
-            cells = [Path(r['path']).name, kind, '' if r['flu'] is None else f'{r["flu"]:g}',
-                     '' if r['temp'] is None else f'{r["temp"]:g}', r['status']]
+            cells = [Path(r['path']).name, kind, display(r['meta'].get('fluence_uJcm2')),
+                     display(r['meta'].get('temperature_K')), r['status']]
             for c, text in enumerate(cells):
                 it = QTableWidgetItem(text)
-                if c in (0, 1, 4):
+                if c in (0, 1, 4) or r.get('target') or r['status'] == '已导入':
                     it.setFlags(it.flags() & ~Qt.ItemIsEditable)
                 if c == 0:
                     it.setToolTip(r['path'])
@@ -245,12 +279,20 @@ class ImportPage(Page):
 
     def _cell_edited(self, item):
         r = self.rows[item.row()]
-        key = {2: 'flu', 3: 'temp'}.get(item.column())
+        key = {2: 'fluence_uJcm2', 3: 'temperature_K'}.get(item.column())
         if key:
             try:
-                r[key] = parse_float(item.text(), optional=True)
-            except ValueError:
-                item.setText('' if r[key] is None else f'{r[key]:g}')
+                value = convert(key, item.text())
+                if value is None:
+                    r['meta'].pop(key, None)
+                else:
+                    r['meta'][key] = value
+            except ValueError as exc:
+                self.s.message.emit(str(exc))
+            self.table.blockSignals(True)
+            item.setText(display(r['meta'].get(key)))
+            self.table.blockSignals(False)
+            self.metadata_preview()
 
     def remove_selected(self):
         rows = sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True)
@@ -352,7 +394,7 @@ class ImportPage(Page):
             return
         self.add_files([path])
         row = next(r for r in self.rows if r['path'] == path)
-        row.update(target=entry, fmt=entry.importer, opts=dict(entry.import_options), status='待重导')
+        row.update(target=entry, meta=dict(entry.meta), notes=['重导保留项目元数据'], fmt=entry.importer, opts=dict(entry.import_options), status='待重导')
         self.fill_table()
         self.table.selectRow(self.rows.index(row))
         self.preview_selected()
@@ -365,6 +407,7 @@ class ImportPage(Page):
             w.setVisible(fmt != 'kerr_h5')
 
     def preview_selected(self):
+        self.metadata_preview()
         self._preview_version += 1
         version = self._preview_version
         row = self._selected()
@@ -420,14 +463,17 @@ class ImportPage(Page):
         if self._cancel is not None or not todo:
             return
         settings = [(r, self.importer(r['path']), self.options(r['path'])) for r in todo]
-        series = self.series.currentData()
-        meta_all = dict(sample=self.sample.text().strip(), polarization=self.polar.currentData())
+        choice = self.series.currentData()
+        defaults = dict(sample=self.sample.text().strip(), polarization=self.polar.currentData())
         try:
-            exc = parse_float(self.excitation.text(), optional=True)
-        except ValueError:
-            exc = None
-        if exc is not None:
-            meta_all['excitation_nm'] = exc
+            defaults['excitation_nm'] = convert('excitation_nm', self.excitation.text())
+        except ValueError as exc:
+            self.s.message.emit(str(exc))
+            return
+        defaults = {k:v for k,v in defaults.items() if v not in ('', None)}
+        pending = [dict(r, meta={**defaults, **r['meta']}) for r in self.queue_rows()]
+        axes = resolve(self.with_kind(pending), choice)
+        prepared = {r['path']: (r['meta'], a) for r, a in zip(pending, axes)}
         tpl_choice = self.template.currentData()
         self.go.setEnabled(False)
 
@@ -480,11 +526,6 @@ class ImportPage(Page):
                     r['status'], r['error'] = '读取失败', err
                     continue
                 tpl = default_template_for(imp, ds.kind) if tpl_choice == '*auto*' else tpl_choice
-                meta = dict(meta_all)
-                if r['flu'] is not None: meta['fluence_uJcm2'] = r['flu']
-                if r['temp'] is not None: meta['temperature_K'] = r['temp']
-                if r.get('pol') and not meta.get('polarization'): meta['polarization'] = r['pol']
-                value = {'fluence': r['flu'], 'temperature': r['temp'], 'power': r.get('power')}.get(series)
                 if r.get('target') is not None:
                     entry = r['target']
                     if not any(e is entry for e in self.s.entries):
@@ -508,7 +549,11 @@ class ImportPage(Page):
                     r.pop('target', None)
                 else:
                     try:
-                        entry = self.s.add_entry(r['path'], imp, opts, tpl, meta, series or '', value, loaded=ds)
+                        meta, series = prepared[r['path']]
+                        value = point(meta, series)
+                        entry = self.s.add_entry(r['path'], imp, opts, tpl, meta, series,
+                                                 value if isinstance(value, (int, float)) else None, loaded=ds)
+                        r['meta'] = meta
                     except ValueError as exc:
                         r['status'], r['error'] = '读取失败', str(exc)
                         continue

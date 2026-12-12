@@ -415,3 +415,21 @@ def run_jobs(jobs: list[FigureJob], out_dir, plotting: Plotting | None = None, w
             result.update(json.loads(line[len('TRSTUDIO_RESULT '):]))
             break
     return result
+
+
+def series_trend(points, folder, axis, metric, yunit):
+    """Write all replicates, with no interpolation or logarithmic transform."""
+    from .series import AXES
+    titles = dict(temperature='Temperature', power='Power', excitation='Excitation wavelength',
+                  energy='Pulse energy', fluence='Fluence', rate='Repetition rate', spot='Spot diameter')
+    if axis not in titles:
+        raise ValueError('Origin 趋势图需要数值型系列')
+    if len(points) < 2 or not np.isfinite(points).all():
+        raise ValueError('趋势图需要至少两个有效结果')
+    xtitle = origin_title(titles[axis], AXES[axis][2].replace('cm⁻²', r'cm\+(-2)'))
+    ytitle = origin_title(metric, yunit.replace('counts s⁻¹', r'counts s\+(-1)'))
+    path = Path(folder) / 'trend.csv'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    np.savetxt(path, points, delimiter=',', header='X,Y', comments='', fmt='%.15g')
+    return FigureJob('series_trend', [path], dict(xtitle=xtitle, ytitle=ytitle),
+                     'Series_' + metric, '系列趋势', axis)

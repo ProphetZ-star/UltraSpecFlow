@@ -1,0 +1,186 @@
+import csv
+import os
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+import numpy as np
+import pytest
+from PySide6.QtCore import QThreadPool
+
+from trcore.series import DEFAULT_PATTERN, convert, group_entries, parse_name, suggested
+from trcore.project import Entry
+from trcore.export import series_trend
+from trgui.session import Session
+
+
+def test_scientific_units_and_ambiguity():
+    meta, notes = parse_name('MAPbI3_TRPL_400nm_500μW_300K_HH_Rep02_20261212_Air_1MHz_Spot80um_Annealed.h5')
+    assert meta == dict(sample='MAPbI3', excitation_nm=400, power_mW=.5, temperature_K=300,
+                        polarization='HH', rep='02', date='2026-12-12', environment='Air', rate_kHz=1000,
+                        spot_um=80, tags='Annealed')
+    assert notes
+    assert parse_name('S-01_2026-12-12_405nm_10mW.h5')[0]['sample'] == 'S-01'
+    assert parse_name('S-01_2026-12-12_405nm_10mW.h5')[0]['date'] == '2026-12-12'
+    assert parse_name('S_1MW.h5')[0].get('power_mW') is None
+    meta, _ = parse_name('S1 0p5mW perp.h5')
+    assert meta['polarization'] == '⊥' and meta['power_mW'] == .5
+    meta, _ = parse_name('B_10uJ_20µJcm2_-20°C_Par_Run07.csv')
+    assert meta['energy_uJ'] == 10 and meta['fluence_uJcm2'] == 20
+    assert meta['temperature_K'] == 253.15 and meta['run'] == '07'
+    meta, note = parse_name('Film_400nm_700nm_2mW_3mW.csv')
+    assert 'excitation_nm' not in meta and 'power_mW' not in meta and len(note) >= 2
+    assert parse_name('TA_001.csv')[0] == {'run': '001'}
+    assert parse_name('S_1uJ.csv')[0].get('fluence_uJcm2') is None
+    meta, notes = parse_name('TA 通量系列/Film_TA_10uJ.csv')
+    assert meta['fluence_uJcm2'] == 10 and notes
+    for bad in ['nan', 'inf', '-2', '1e500']:
+        with pytest.raises(ValueError):
+            convert('power_mW', bad)
+
+
+def test_user_template():
+    meta, _ = parse_name('S_03_405nm_0.5mW_295K_HV_Rep10.csv', DEFAULT_PATTERN)
+    assert meta['sample'] == 'S_03' and meta['rep'] == '10' and meta['polarization'] == 'HV'
+    meta, _ = parse_name('S-7_500uW_25°C.csv', '{样品}_{功率}uW_{温度}°C')
+    assert meta['temperature_K'] == 298.15 and meta['power_mW'] == .5
+    for pattern in ['{未知}', '{功率}_{功率}', '{功率}K', DEFAULT_PATTERN]:
+        with pytest.raises(ValueError):
+            parse_name('500K.csv', pattern)
+
+
+def test_conservative_views_and_replicates():
+    entries = [Entry('s', 'matrix', meta=dict(sample='S', temperature_K=t, power_mW=p, rep=n), series='power')
+               for n, (t, p) in enumerate([(80, 10), (80, 2), (80, 2), (200, 2)], 1)]
+    assert suggested([('TA', e.meta) for e in entries]) == [''] * 4
+    first, second = group_entries(entries)
+    assert first[2] == [(1, 2), (2, 2), (0, 10)] and second[2] == [(3, 2)]
+    assert list(group_entries(entries, 'temperature'))[1][2] == [(1, 80), (2, 80), (3, 200)]
+    assert all(e.series == 'power' for e in entries)
+    entries[1].meta['sample'] = 'Z'
+    assert len(list(group_entries(entries))) == 3
+    assert suggested([('TA', e.meta) for e in entries[:3]]) == ['power', '', 'power']
+    for e, pol in zip(entries, ('HH','HV','HH','VV')):
+        e.meta['polarization'] = pol
+    assert list(group_entries(entries, 'polarization'))[0][2] == [(0, 'HH')]
+
+
+def sources(tmp_path):
+    wl = np.linspace(450, 650, 61)
+    for temp in (300, 80):
+        path = tmp_path / f'A_{temp}K_400nm_HH.csv'
+        y = np.exp(-((wl-500-temp/20)/20)**2)
+        np.savetxt(path, np.column_stack(([-1,0,1], [y*0, y, y*.7])), delimiter=',',
+                   header='Delay (ps),'+','.join(map(str,wl)), comments='')
+        yield path
+
+
+def test_batch_failure_isolated_and_stale_blocked(tmp_path):
+    s = Session()
+    files = list(sources(tmp_path))
+    for f in files:
+        s.add_entry(f, 'matrix', {}, '', parse_name(f)[0])
+    settings = dict(delay=1, wl_unit='nm')
+    plan = s.series_plan([0,1], 'peaks', settings)
+    good = s.calculate_series(plan)
+    assert good[0][0]['values']['center1'] == pytest.approx(515)
+    s.entries[0].meta['power_mW'] = 1
+    with pytest.raises(ValueError):
+        s.store_series(plan, good)
+    assert not any(e.analysis for e in s.entries)
+    files[0].write_text('changed')
+    plan = s.series_plan([0,1], 'peaks', settings)
+    partial = s.calculate_series(plan)
+    s.store_series(plan, partial)
+    assert 'error' in s.series_record(s.entries[0], 'peaks')
+    assert s.series_record(s.entries[1], 'peaks')['values']['center1'] == pytest.approx(504)
+    s.entries[1].meta['power_mW'] = 2
+    assert '过期' in s.series_record(s.entries[1], 'peaks')['error']
+
+
+def test_gui_metadata_series_roundtrip(tmp_path):
+    from trgui.app import make_app
+    from trgui.mainwindow import MainWindow
+    from trgui.pages.metadata import MetadataDialog
+    app = make_app([])
+    win = MainWindow()
+    s = win.s
+
+    def wait():
+        for _ in range(4):
+            assert QThreadPool.globalInstance().waitForDone(30000)
+            app.processEvents()
+    try:
+        p = win.pages['import']
+        files = list(sources(tmp_path))
+        p.add_files(files + files)
+        wait()
+        assert len(p.rows) == 2
+        d = MetadataDialog(p.center, p.with_kind(p.queue_rows()))
+        d.field.setCurrentIndex(d.field.findData('sample'))
+        d.value.setText('new')
+        d.apply_selection()
+        assert all(r['meta']['sample'] == 'new' for r in d.rows)
+        d.reject()
+        assert all(r['meta']['sample'] == 'A' for r in p.rows)
+        p.excitation.setText('515')
+        p.do_import()
+        wait()
+        assert all(e.meta['excitation_nm'] == 400 for e in s.entries)
+        assert [e.series_value for e in s.entries] == [300,80]
+        s.record_peaks(dict(delay=1., wl_unit='nm'), s.run_peaks(s.processed(), dict(delay=1., wl_unit='nm')))
+        original = s.entry.analysis['peaks']
+        a = win.pages['ana']
+        a.sub.setValue('series')
+        win.show_page('ana')
+        wait()
+        g = a.series
+        g.mode.setCurrentIndex(1)
+        g.run()
+        wait()
+        assert s.entries[0].analysis['peaks'] == original
+        assert [x for x,y in g.points] == [80,300]
+        assert [y for x,y in g.points] == pytest.approx([504,515])
+        job = series_trend(g.points, tmp_path, 'temperature', 'center1', 'nm')
+        assert job.options['xtitle'] == 'Temperature (K)'
+        g.write_csv(tmp_path/'result.csv')
+        with (tmp_path/'result.csv').open(encoding='utf-8-sig') as file:
+            header, first, last = csv.reader(file)
+        assert 'center1_SE' in header and float(first[1]) == 80
+        s.save_project(tmp_path/'test.trsproj')
+        s.open_project(tmp_path/'test.trsproj')
+        wait()
+        assert s.entries[0].series == 'temperature' and len(g.points) == 2
+        g.axis.setCurrentIndex(g.axis.findData('polarization'))
+        assert s.entry.series == 'temperature' and len(s.entries) == 2
+        assert not g.origin_btn.isEnabled()
+        files[0].write_text('external change')
+        with pytest.raises(ValueError, match='刷新'):
+            g.write_csv(tmp_path/'stale.csv')
+        assert not (tmp_path/'stale.csv').exists()
+    finally:
+        s.dirty = False
+        win.close()
+        win.deleteLater()
+        wait()
+
+
+def test_independent_wavelengths_and_disabled_recognition(tmp_path):
+    from trgui.app import make_app
+    from trgui.mainwindow import MainWindow
+    app = make_app([])
+    win = MainWindow()
+    p = win.pages['import']
+    paths = []
+    for nm in (400,515,600):
+        f = tmp_path / f'S_Exc{nm}nm_20mW.csv'
+        f.write_text('Delay (ps),500,600\n0,1,1\n1,2,2\n')
+        paths.append(f)
+    p.add_files(paths[:2])
+    p.recognize.setChecked(False)
+    p.add_files(paths[2:])
+    assert [r['meta'].get('excitation_nm') for r in p.rows] == [400,515,None]
+    assert not p.excitation.text()
+    assert QThreadPool.globalInstance().waitForDone(30000)
+    app.processEvents()
+    win.close()
+    win.deleteLater()
+    app.processEvents()

@@ -1,5 +1,5 @@
 """Analysis: global analysis (parallel → DAS, sequential → EAS) of the dataset in view, with SVD to choose the
-number of components. Series summary, spectral features and anisotropy are planned (v2)."""
+number of components. Series fits and trends live in a separate view."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -18,10 +18,7 @@ from ..plotting import CurvePlot, MapView, styled_plot
 from ..widgets import (Card, Segmented, button, checkbox, field, fmt, hbox, hr, label, parse_float, parse_floats, sec)
 from .base import Page, Switch
 
-V2 = {'series': ('系列汇总', '同一系列（通量 / 温度）的数据并排：各自的拟合寿命、幅度随系列变量的变化，'
-                 '以及归一化动力学叠图。计划在 v2。'),
-      'features': ('谱特征', '逐延时追踪峰位、半高宽和积分面积（光谱扩散、红移）。计划在 v2。'),
-      'aniso': ('各向异性', '由 ∥ 与 ⊥ 两份数据算 r(t) = (I∥ − I⊥)/(I∥ + 2I⊥) 并拟合。计划在 v2。')}
+from .series import SeriesPage
 
 
 class AnalysisPage(Page):
@@ -34,10 +31,8 @@ class AnalysisPage(Page):
         self.result_key = None
         outer = QVBoxLayout(self.center); outer.setContentsMargins(12, 12, 12, 12); outer.setSpacing(8)
         content = QWidget(); lay = QVBoxLayout(content); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(8)
-        self.sub = Segmented([('global', '全局分析'), ('series', '系列汇总 · v2'), ('features', '谱特征 · v2'),
-                              ('aniso', '各向异性 · v2')], 'global')
-        self.sub.changed.connect(self._sub)
-        self.sub.hide()        # the v2 views appear in the navigation once they exist (review 2026-12-11)
+        self.sub = Segmented([('global', '全局分析'), ('series', '系列汇总')], 'global')
+        self.sub.changed.connect(lambda *_: self.refresh())
         lay.addWidget(hbox(self.sub, None))
         self.stack = QStackedWidget()
         lay.addWidget(self.stack, 1)
@@ -73,16 +68,15 @@ class AnalysisPage(Page):
         g.addWidget(self.tau_card)
         g.setSizes([500, 220])
         self.stack.addWidget(g)
-        self.placeholders = {}
-        for key, (title, text) in V2.items():
-            w = QWidget(); pl = QVBoxLayout(w); pl.addStretch(1)
-            pl.addWidget(label(title, 'title'), 0, Qt.AlignHCenter)
-            t = label(text, 'quiet', wrap=True); t.setMaximumWidth(520); pl.addWidget(t, 0, Qt.AlignHCenter)
-            pl.addStretch(2)
-            self.stack.addWidget(w); self.placeholders[key] = w
+        self.series = SeriesPage(session, window)
+        self.stack.addWidget(self.series.center)
         self.switch = Switch(content, self.empty())
         outer.addWidget(self.switch)
         self._build_panel()
+        global_panel = self.panel
+        self.panel = QStackedWidget()
+        self.panel.addWidget(global_panel)
+        self.panel.addWidget(self.series.panel)
 
     def _build_panel(self):
         p = self.panel
@@ -121,10 +115,6 @@ class AnalysisPage(Page):
         self.go = button('运行全局分析', 'primary', self.run)
         self.fig_btn = button('加入出图 · component_spectra', '', self.add_figure)
         p.add_foot(self.go); p.add_foot(self.fig_btn)
-
-    def _sub(self, key):
-        self.stack.setCurrentIndex(0 if key == 'global' else list(V2).index(key) + 1)
-        self.panel.setEnabled(key == 'global' and self.s.entry is not None)
 
     # ---- settings ---------------------------------------------------------------------------------------------
     def settings(self):
@@ -167,8 +157,14 @@ class AnalysisPage(Page):
     def refresh(self):
         has = self.s.entry is not None
         self.switch.show_content(has)
-        self.panel.setEnabled(has and self.sub.value() == 'global')
+        self.panel.setEnabled(has)
+        series = self.sub.value() == 'series'
+        self.stack.setCurrentIndex(int(series))
+        self.panel.setCurrentIndex(int(series))
         if not has:
+            return
+        if series:
+            self.series.refresh()
             return
         e = self.s.entry
         if self._entry_seen is not e:
