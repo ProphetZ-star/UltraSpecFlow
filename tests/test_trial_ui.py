@@ -107,3 +107,10 @@ def test_pin_legend_actions(ui):
     app.processEvents()
     app.processEvents()
     assert e.kin_pins.verticalScrollBar().maximum() > 0
+
+
+def test_map_fills_view(ui):
+    _, _, e, _ = ui
+    rect = e.map.default_rect
+    np.testing.assert_allclose(e.map.plot.vb.viewRange(),
+                               [[rect.left(), rect.right()], [rect.top(), rect.bottom()]])

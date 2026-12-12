@@ -163,7 +163,7 @@ def resample(t, wl, z, scale: TimeScale, nrows=360):
         rows = np.array([np.interp(wg, wl, r, left=np.nan, right=np.nan) for r in rows])
     else:
         wg = wl
-    half = (wg[-1] - wg[0]) / max(len(wg) - 1, 1) / 2
+    half = (wg[-1] - wg[0]) / (len(wg) - 1) / 2 if len(wg) > 1 else .5
     hy = (yg[-1] - yg[0]) / max(nrows - 1, 1) / 2
     return rows, QRectF(wg[0] - half, yg[0] - hy, wg[-1] - wg[0] + 2 * half, yg[-1] - yg[0] + 2 * hy)
 
@@ -221,6 +221,7 @@ class MapView(QWidget):
             self.plot.addItem(it, ignoreBounds=True)
         self.plot.scene().sigMouseClicked.connect(self._click)
         self.ds = None
+        self.default_rect = None
         self.pin_lines = []
 
     def set_scale(self, mode):
@@ -231,6 +232,7 @@ class MapView(QWidget):
     def set_data(self, ds, levels=None, title=''):
         """ds: a Dataset (its z is shown as is: pass ds.aligned() for chirp-corrected maps)."""
         self.ds = ds
+        self.default_rect = None
         if ds is None:
             self.image.clear(); return
         z = ds.z
@@ -253,7 +255,12 @@ class MapView(QWidget):
         self.plot.getAxis('left').setLabel(f'Delay ({ds.t_unit})', color=style.TEXT_2)
         self.bar.getAxis('right').setLabel(ds.signal.label, color=style.TEXT_2)
         self.plot.setTitle(title, color=style.TEXT_2, size='8pt') if title else self.plot.setTitle(None)
-        self.plot.enableAutoRange()
+        self.default_rect = rect
+        self.restore_view()
+
+    def restore_view(self):
+        if self.default_rect is not None:
+            self.plot.vb.setRange(rect=self.default_rect, padding=0)
 
     def set_pins(self, wavelengths, delays):
         for line in self.pin_lines:
