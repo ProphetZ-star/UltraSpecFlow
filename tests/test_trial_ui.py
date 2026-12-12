@@ -71,3 +71,17 @@ def test_cursor_input_and_validation(ui):
     e.cur_wl.setText('600')
     e.cur_wl.editingFinished.emit()
     assert w.s.cursor[0] < 3 and not e.cur_error.isHidden()
+
+
+def test_map_pins_follow_axes_and_visibility(ui):
+    app, w, e, _ = ui
+    w.s.entry.pins.clear()
+    w.s.pin('wl', 550); w.s.pin('t', 10); w.s.pin('wl', 900)
+    app.processEvents()
+    assert [ln.value() for ln in e.map.pin_lines] == [550, float(e.map.scale.fwd(10))]
+    w.s.edit_pin('t', 0); app.processEvents()
+    assert len(e.map.pin_lines) == 1
+    w.s.add_step('to_energy'); app.processEvents()
+    assert e.map.pin_lines[0].value() == pytest.approx(1239.841984 / 550)
+    w.s.edit_pin('wl', 0, remove=True); app.processEvents()
+    assert not e.map.pin_lines

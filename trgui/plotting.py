@@ -221,6 +221,7 @@ class MapView(QWidget):
             self.plot.addItem(it, ignoreBounds=True)
         self.plot.scene().sigMouseClicked.connect(self._click)
         self.ds = None
+        self.pin_lines = []
 
     def set_scale(self, mode):
         self.scale.mode = mode
@@ -254,6 +255,23 @@ class MapView(QWidget):
         self.plot.setTitle(title, color=style.TEXT_2, size='8pt') if title else self.plot.setTitle(None)
         self.plot.enableAutoRange()
 
+    def set_pins(self, wavelengths, delays):
+        for line in self.pin_lines:
+            self.plot.removeItem(line)
+        self.pin_lines.clear()
+        for angle, rows in ((90, wavelengths), (0, delays)):
+            for i, (pin, value, valid) in enumerate(rows):
+                if not valid or pin['hidden']:
+                    continue
+                x = float(self.scale.fwd(value)) if angle == 0 else value
+                if not np.isfinite(x):
+                    continue
+                color = style.PIN_COLORS[i % len(style.PIN_COLORS)]
+                line = pg.InfiniteLine(pos=x, angle=angle, pen=pg.mkPen(color, width=1.5))
+                line.setZValue(6)
+                self.plot.addItem(line, ignoreBounds=True)
+                self.pin_lines.append(line)
+
     def set_cursor(self, wl, t):
         if wl is None or t is None:
             self.vline.hide(); self.hline.hide(); return
@@ -261,6 +279,8 @@ class MapView(QWidget):
         self.vline.setValue(wl); self.vline.show()
         if np.isfinite(y):
             self.hline.setValue(y); self.hline.show()
+        else:
+            self.hline.hide()
 
     def set_overlay(self, wl=None, t=None, pts=None, bad=None, wl2=None, t2=None):
         def xy(w, tt):
@@ -321,6 +341,8 @@ class CurvePlot(pg.PlotWidget):
         v = float(self.x(x))
         if np.isfinite(v):
             self.marker.setValue(v); self.marker.show()
+        else:
+            self.marker.hide()
 
     def reset(self):
         for it in list(self.getPlotItem().listDataItems()):

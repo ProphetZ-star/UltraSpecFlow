@@ -201,6 +201,7 @@ class ExplorePage(Page):
         mode = self.norm.value()
         unit = self.ds.wl_unit
         self.kin.reset(); self.spec.reset()
+        self.map.set_pins(self.s.pin_rows('wl'), self.s.pin_rows('t'))
         self.kin_pins.set_pins(self.s.pin_rows('wl'), unit, style.PIN_COLORS)
         self.spec_pins.set_pins(self.s.pin_rows('t'), self.ds.t_unit, style.PIN_COLORS)
         problems = []
