@@ -31,7 +31,7 @@ def test_scientific_units_and_ambiguity():
     assert parse_name('TA_001.csv')[0] == {'run': '001'}
     assert parse_name('S_1uJ.csv')[0].get('fluence_uJcm2') is None
     meta, notes = parse_name('TA 通量系列/Film_TA_10uJ.csv')
-    assert meta['fluence_uJcm2'] == 10 and notes
+    assert meta['energy_uJ'] == 10 and notes  # directory names have no physical meaning
     for bad in ['nan', 'inf', '-2', '1e500']:
         with pytest.raises(ValueError):
             convert('power_mW', bad)
@@ -184,3 +184,65 @@ def test_independent_wavelengths_and_disabled_recognition(tmp_path):
     win.close()
     win.deleteLater()
     app.processEvents()
+
+
+@pytest.mark.parametrize('mode', ['fluence', 'energy'])
+def test_uJ_explicit_dimensions_and_folder_independence(mode):
+    for name in ['20uJcm-2', '20 µJ cm⁻²', '20μJ cm^-2', '20uJcm2', 'fluence_20uJ', '通量20µJ']:
+        meta, _ = parse_name('S_' + name + '.csv', bare_uj=mode)
+        assert meta == {'sample': 'S', 'fluence_uJcm2': 20}
+    for path in ['通量系列/S_20uJ.csv', 'X/S_20µJ.csv', 'S_20 μJ.csv']:
+        m, notes = parse_name(path, bare_uj=mode)
+        key = 'energy_uJ' if mode == 'energy' else 'fluence_uJcm2'
+        assert m == {'sample':'S', key:20} and '导入设置' in notes[0]
+    assert parse_name('A_2mJ.csv', bare_uj=mode)[0]['energy_uJ'] == 2000
+
+
+def test_queue_reading_preference_and_saved_entries(tmp_path, monkeypatch):
+    from PySide6.QtCore import QSettings
+    from trgui.app import make_app
+    from trgui.mainwindow import MainWindow
+    from trgui.pages import metadata
+    app = make_app([])
+    pref = QSettings(str(tmp_path/'prefs.ini'), QSettings.IniFormat)
+    monkeypatch.setattr(metadata, 'filename_prefs', lambda: pref)
+    monkeypatch.setattr('trgui.pages.importer.filename_prefs', lambda: pref)
+    w = MainWindow()
+    p = w.pages['import']
+    def wait():
+        for _ in range(4):
+            assert QThreadPool.globalInstance().waitForDone(30000)
+            app.processEvents()
+    try:
+        paths = []
+        folder = tmp_path/'Kerr 通量系列'
+        folder.mkdir()
+        for value in (5,10,20,50,100):
+            f = folder/f'S_{value}uJ.csv'
+            f.write_text('Delay (ps),500,600\n-1,0,0\n0,1,1\n1,2,2\n')
+            paths.append(f)
+        p.add_files(paths)
+        wait()
+        assert p.bare.currentData() == 'energy'
+        assert metadata.resolve(p.with_kind(p.queue_rows()), 'auto') == ['energy']*5
+        p.table.item(0,3).setText('290')
+        p.bare.setCurrentIndex(1)
+        assert p.rows[0]['meta']['temperature_K'] == 290
+        p.table.item(0,3).setText('')
+        assert [p.table.item(i,2).text() for i in range(5)] == ['5','10','20','50','100']
+        assert '按通量' in p.rows[0]['notes'][0] and metadata.bare_mode() == 'fluence'
+        assert metadata.resolve(p.with_kind(p.queue_rows()), 'auto') == ['fluence']*5
+        p.do_import()
+        wait()
+        p.bare.setCurrentIndex(0)
+        assert len(w.s.entries) == 5
+        assert all(e.series == 'fluence' for e in w.s.entries)
+        assert [e.series_value for e in w.s.entries] == [5,10,20,50,100]
+        w.s.save_project(tmp_path/'old.trsproj')
+        w.s.open_project(tmp_path/'old.trsproj')
+        assert w.s.entries[0].meta['fluence_uJcm2'] == 5
+    finally:
+        w.s.dirty = False
+        w.close()
+        w.deleteLater()
+        wait()

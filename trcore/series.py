@@ -30,7 +30,7 @@ POL = {'hh':'HH', 'hv':'HV', 'vh':'VH', 'vv':'VV', 'par':'∥', 'para':'∥', 'p
        'perp':'⊥', 'perpendicular':'⊥', 'lcp':'LCP', 'rcp':'RCP', 'ma':'魔角', 'magic':'魔角', '魔角':'魔角', '∥':'∥', '⊥':'⊥'}
 ENV = {'air':'Air', 'n2':'N2', 'vac':'Vacuum', 'vacuum':'Vacuum', '空气':'Air', '真空':'Vacuum'}
 PREFIX = r'(?:exc?|pump|激发|power|功率|temp|温度|spot|光斑|fluence|通量|rate|频率|pol|偏振)'
-UNIT = r'(?:[um]?J(?:cm(?:\^?-?2|⁻²|²))?|[um]?W|nm|[kM]?Hz|um|K|°C|℃)'
+UNIT = r'(?:[uµμm]?J(?:cm(?:\^?-?2|⁻²|²))?|[uµμm]?W|nm|[kM]?Hz|[uµμ]m|K|°C|℃)'
 DEFAULT_PATTERN = '{样品}_{激发波长}nm_{功率}mW_{温度}K_{偏振}_{重复编号}'
 
 
@@ -117,11 +117,15 @@ def template_fields(stem, pattern):
     return {k: convert(k, stem[match.start(k):match.end(k)], units[k]) for k in units}
 
 
-def parse_name(path, pattern=''):
+def parse_name(path, pattern='', *, bare_uj='energy'):
+    if bare_uj not in ('energy', 'fluence'):
+        raise ValueError('请选择脉冲能量或通量')
     path = Path(path)
     if pattern.strip():
         return template_fields(path.stem, pattern), []
     stem = re.sub(r'(?<!\d)((?:19|20)\d{2})-(\d\d)-(\d\d)(?!\d)', r'\1\2\3', path.stem)
+    # Keep a dimensional unit together before splitting on word separators.
+    stem = re.sub(r'(?<=J)\s+(?=cm(?:\^?-?2|⁻²|²))', '', stem, flags=re.I)
     stem = re.sub(r'(?<=\d)\s+(?=' + UNIT + r'(?![a-z]))', '', stem, flags=re.I)
     stem = re.sub(r'(?<![a-z0-9])(' + PREFIX + r')[_ =-]+(?=\d)', r'\1', stem, flags=re.I)
     tokens = re.split(r'[_\s,，;]+|(?<=[^\s_])-(?=(?:\d+(?:[.p]\d+)?[a-zA-Zµμ°℃]|(?:exc?|pump|spot|rep|run)\d|(?:TA|TRPL|HH|HV|VH|VV|par|perp)(?:[_\s-]|$)))', stem, flags=re.I)
@@ -148,11 +152,14 @@ def parse_name(path, pattern=''):
         if m:
             prefix, val, unit = m.groups()
             key = quantity(unit)
-            if key == 'energy_uJ' and ((prefix or '').lower() in ('fluence', '通量') or '通量系列' in path.parent.name):
+            if key == 'energy_uJ' and (prefix or '').lower() in ('fluence', '通量'):
                 key = 'fluence_uJcm2'
-                notes.append('按通量系列读取，请核对面积单位')
-            elif key == 'energy_uJ':
-                notes.append('未标面积，按脉冲能量读取')
+            elif key == 'energy_uJ' and unit.lower() == 'uj':
+                if bare_uj == 'fluence':
+                    key = 'fluence_uJcm2'
+                    notes.append('未标面积，按通量读取（可在导入设置中改为脉冲能量）')
+                else:
+                    notes.append('未标面积，按脉冲能量读取（可在导入设置中改为通量）')
             if key == 'excitation_nm' and not prefix:
                 notes.append('无前缀 nm 暂作激发波长')
             if key == 'spot_um' and not prefix:

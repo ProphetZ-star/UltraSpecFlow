@@ -12,6 +12,14 @@ from ..widgets import button, hbox, label, sec
 CHOICES = [('auto', '自动推荐'), ('', '不分系列')] + [(a, v[1] + '系列') for a, v in AXES.items()]
 
 
+def filename_prefs():
+    return QSettings('TR Studio', 'FilenameTemplates')
+
+
+def bare_mode():
+    return 'fluence' if filename_prefs().value('bare_uj') == 'fluence' else 'energy'
+
+
 def field_label(k):
     return FIELDS[k] + (f' ({UNITS[k]})' if UNITS.get(k) else '')
 
@@ -32,8 +40,9 @@ class MetadataDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle('文件名与实验条件')
         self.resize(1120, 570)
-        self.rows = [dict(r, meta=dict(r['meta']), notes=list(r.get('notes', []))) for r in rows]
-        self.prefs = QSettings('TR Studio', 'FilenameTemplates')
+        self.rows = [dict(r, meta=dict(r['meta']), notes=list(r.get('notes', [])),
+                          manual=set(r.get('manual', ()))) for r in rows]
+        self.prefs = filename_prefs()
         try:
             self.patterns = json.loads(self.prefs.value('patterns', '{}'))
             if not isinstance(self.patterns, dict):
@@ -53,8 +62,9 @@ class MetadataDialog(QDialog):
         outer.addWidget(hbox(sec('命名模板'), self.names, self.pattern,
                              button('保存模板…', '', self.save_pattern),
                              button('重新识别选中行', '', self.parse)))
+        reading = '通量' if bare_mode() == 'fluence' else '脉冲能量'
         outer.addWidget(label('双击改单项，按 Ctrl 或 Shift 多选。重新识别将替换选中行的实验条件，取消可放弃本次修改。'
-                              '  µJ 表示能量，通量建议写 µJcm2。', 'quiet', wrap=True))
+                              f'  未标面积的 µJ 按{reading}读取，可在导入设置中修改。', 'quiet', wrap=True))
         self.table = QTableWidget(len(rows), len(FIELDS)+3)
         self.table.setHorizontalHeaderLabels(['文件', '分组预览', '核对提示', *map(field_label, FIELDS)])
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -122,7 +132,9 @@ class MetadataDialog(QDialog):
             note += '鼠标悬停可查看完整核对提示。'
         self.note.setText(note)
 
-    def set_value(self, i, key, value):
+    def set_value(self, i, key, value, *, edited=True):
+        if edited:
+            self.rows[i]['manual'].add(key)
         meta = self.rows[i]['meta']
         if value is None:
             meta.pop(key, None)
@@ -139,7 +151,7 @@ class MetadataDialog(QDialog):
         try:
             self.set_value(i, k, convert(k, item.text()))
         except ValueError as exc:
-            self.set_value(i, k, self.rows[i]['meta'].get(k))
+            self.set_value(i, k, self.rows[i]['meta'].get(k), edited=False)
             self.note.setText(str(exc) + '，已恢复原值')
             return
         self.preview()
@@ -167,7 +179,9 @@ class MetadataDialog(QDialog):
         for i in selected:
             r = self.rows[i]
             try:
-                meta, notes = parse_name(r['path'], self.pattern.text())
+                pattern = self.pattern.text().strip()
+                meta, notes = parse_name(r['path'], pattern, bare_uj=bare_mode())
+                r.update(automatic=not pattern, manual=set())
                 r.update(meta={**{k:v for k,v in r['meta'].items() if k not in FIELDS}, **meta}, notes=notes)
             except ValueError as exc:
                 r['notes'] = [str(exc) + '，保留原值']

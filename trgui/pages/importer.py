@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QFrame
 
 from trcore.io import load, importer_for
 from ..session import AXES, FIELDS, convert, display, parse_name, point
-from .metadata import CHOICES, MetadataDialog, field_label, resolve
+from .metadata import CHOICES, MetadataDialog, bare_mode, field_label, filename_prefs, resolve
 
 from .. import style
 from ..plotting import MapView
@@ -148,7 +148,15 @@ class ImportPage(Page):
         self.kerr_fields.append(p.add(label('这三项需要单帧数据，所以在导入时完成；阈值存进项目，改了会重读原始帧。'
                     '扣背景和除 R(λ) 在处理链的“仪器校正”里。', 'quiet', wrap=True)))
         p.add(hr())
-        p.add(sec('批量补空 · 保留每个文件已有的值'))
+        p.add(sec('元数据与系列'))
+        self.bare = QComboBox()
+        self.bare.addItem('脉冲能量 (µJ)', 'energy')
+        self.bare.addItem('通量 (µJ cm⁻²)', 'fluence')
+        self.bare.setCurrentIndex(self.bare.findData(bare_mode()))
+        self.bare.setToolTip('只影响待导入文件。已标明面积或写有 fluence、通量的始终按通量读取。')
+        self.bare.currentIndexChanged.connect(self.change_bare)
+        p.add(field('文件名中不带面积的 µJ 视为', self.bare))
+        p.add(label('以下三项仅补空，保留逐文件设置。', 'quiet'))
         self.sample = QLineEdit(); p.add(field('样品', self.sample))
         self.excitation = QLineEdit(); self.excitation.setPlaceholderText('如 515')
         self.polar = QComboBox()
@@ -201,11 +209,32 @@ class ImportPage(Page):
             if path in known or not Path(path).is_file():
                 continue
             known.add(path)
-            meta, notes = parse_name(path) if self.recognize.isChecked() else ({}, [])
-            self.rows.append(dict(path=path, fmt='auto', opts={}, meta=meta, notes=notes, status='就绪', error=''))
+            automatic = self.recognize.isChecked()
+            meta, notes = parse_name(path, bare_uj=self.bare.currentData()) if automatic else ({}, [])
+            self.rows.append(dict(path=path, fmt='auto', opts={}, meta=meta, notes=notes, automatic=automatic, manual=set(), status='就绪', error=''))
         self.fill_table()
         if self.rows and not self.table.selectedItems():
             self.table.selectRow(len(self.rows) - 1)
+        self.metadata_preview()
+
+    def change_bare(self):
+        mode = self.bare.currentData()
+        filename_prefs().setValue('bare_uj', mode)
+        for row in self.queue_rows():
+            if not row.get('automatic'):
+                continue
+            meta, notes = parse_name(row['path'], bare_uj=mode)
+            # Do not undo hand corrections, template mappings or unrelated metadata.
+            if row['manual'].intersection(('fluence_uJcm2', 'energy_uJ')):
+                if any('未标面积' in msg for msg in notes):
+                    notes = [msg for msg in notes if '未标面积' not in msg] + ['能量或通量已手动校对，保留原值']
+            else:
+                for key in ('fluence_uJcm2', 'energy_uJ'):
+                    row['meta'].pop(key, None)
+                    if key in meta:
+                        row['meta'][key] = meta[key]
+            row['notes'] = notes
+        self.fill_table()
         self.metadata_preview()
 
     def queue_rows(self):
@@ -219,7 +248,8 @@ class ImportPage(Page):
         dialog = MetadataDialog(self.center, self.with_kind(rows), self.series.currentData())
         if dialog.exec():
             for r, edited in zip(rows, dialog.rows):
-                r.update(meta=edited['meta'], notes=edited['notes'])
+                r.update(meta=edited['meta'], notes=edited['notes'], automatic=edited['automatic'],
+                         manual=edited['manual'])
             self.series.setCurrentIndex(self.series.findData(dialog.choice.currentData()))
             self.fill_table()
             self.metadata_preview()
@@ -283,6 +313,7 @@ class ImportPage(Page):
         if key:
             try:
                 value = convert(key, item.text())
+                r['manual'].add(key)
                 if value is None:
                     r['meta'].pop(key, None)
                 else:
