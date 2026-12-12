@@ -170,6 +170,7 @@ def resample(t, wl, z, scale: TimeScale, nrows=360):
 
 def styled_plot(plot: pg.PlotItem, x_title='', y_title=''):
     plot.showGrid(x=False, y=False)
+    plot.vb.setBorder(pg.mkPen('#9aa3af', width=1))
     font = QFont(style.FONT, 8)
     for side in ('left', 'bottom'):
         ax = plot.getAxis(side)

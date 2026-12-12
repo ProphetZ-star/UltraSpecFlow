@@ -114,3 +114,10 @@ def test_map_fills_view(ui):
     rect = e.map.default_rect
     np.testing.assert_allclose(e.map.plot.vb.viewRange(),
                                [[rect.left(), rect.right()], [rect.top(), rect.bottom()]])
+
+
+def test_full_frame(ui):
+    _, w, e, _ = ui
+    for plot in (e.map.plot, e.kin.getPlotItem(), w.pages['ana'].p_s.getPlotItem()):
+        assert plot.vb.borderRect.pen().widthF() == 1
+        assert not plot.getAxis('top').isVisible()
