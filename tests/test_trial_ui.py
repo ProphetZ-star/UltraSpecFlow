@@ -50,3 +50,24 @@ def test_time_split(ui):
             assert view.split.value() == 2.
             assert float(view.scale.inv(view.scale.fwd(15))) == pytest.approx(15)
         assert ('2 ps' in e.map.axis.labelString()) == (mode == 'linlog')
+
+
+def test_cursor_input_and_validation(ui):
+    app, w, e, _ = ui
+    for box, value in [(e.cur_wl, '541'), (e.cur_t, '8')]:
+        box.setText(value)
+        box.editingFinished.emit()
+    assert w.s.cursor == (550, 10)
+    for bad in ('x', 'inf', '-500'):
+        e.cur_t.setText(bad)
+        e.cur_t.editingFinished.emit()
+        assert w.s.cursor == (550, 10) and not e.cur_error.isHidden()
+    w.s.add_step('to_energy')
+    app.processEvents()
+    e.cur_wl.setText('2.07')
+    e.cur_wl.editingFinished.emit()
+    assert w.s.cursor[0] == pytest.approx(1239.841984 / 600)
+    assert 'eV' in e.wl_label.text()
+    e.cur_wl.setText('600')
+    e.cur_wl.editingFinished.emit()
+    assert w.s.cursor[0] < 3 and not e.cur_error.isHidden()

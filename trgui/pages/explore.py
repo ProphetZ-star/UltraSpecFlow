@@ -59,9 +59,15 @@ class ExplorePage(Page):
     def _build_panel(self):
         p = self.panel
         p.add(sec('光标'))
-        self.cur_wl = label('', 'lbl'); self.cur_t = label('', 'lbl'); self.cur_v = label('', 'lbl')
-        p.add(hbox(label('λ'), None, self.cur_wl)); p.add(hbox(label('t'), None, self.cur_t))
-        self.cur_v_title = label('值')
+        self.cur_wl, self.cur_t = QLineEdit(), QLineEdit()
+        self.wl_label, self.t_label = label('λ'), label('t')
+        p.add(hbox(self.wl_label, self.cur_wl))
+        p.add(hbox(self.t_label, self.cur_t))
+        self.cur_error = p.add(label('', 'bad', wrap=True))
+        self.cur_error.hide()
+        self.cur_wl.editingFinished.connect(lambda: self._typed(0))
+        self.cur_t.editingFinished.connect(lambda: self._typed(1))
+        self.cur_v_title, self.cur_v = label('值'), label('')
         p.add(hbox(self.cur_v_title, None, self.cur_v))
         p.add(hbox(button('钉住此 λ', '', lambda: self.pin('wl')), button('钉住此 t', '', lambda: self.pin('t'))))
         p.add(label('在二维图上单击移动光标。钉住的曲线显示在下方；点标签隐藏 / 显示，× 移除。', 'quiet', wrap=True))
@@ -118,7 +124,8 @@ class ExplorePage(Page):
             wl = self.s.pins_wl[0][0] if self.s.pins_wl else float(np.median(self.view.wl))
         if t is None or not (self.view.t.min() <= t <= self.view.t.max()):
             t = self.s.pins_t[0][0] if self.s.pins_t else float(self.view.t[len(self.view.t) // 2])
-        self.s.cursor = (wl, t)
+        self.s.cursor = self._snap(wl, t)
+        self.cur_error.hide()
         u = self.ds.wl_unit
         self.dwl_field.findChild(type(label(''))).setText(f'Δλ（± {u}）')
         self.ev_note.setText('光谱轴单位由处理链决定。要用 eV：在预处理“网格与单位”加“波长 → 能量”'
@@ -169,7 +176,9 @@ class ExplorePage(Page):
         self.map.set_cursor(wl, t)
         v = self.view
         i, j = nearest(v.t, t), nearest(v.wl, wl)
-        self.cur_wl.setText(f'{fmt(v.wl[j], 5)} {v.wl_unit}'); self.cur_t.setText(f'{fmt(v.t[i], 4)} {v.t_unit}')
+        self.wl_label.setText(f'λ ({v.wl_unit})')
+        self.t_label.setText(f't ({v.t_unit})')
+        self.cur_wl.setText(fmt(v.wl[j], 12)); self.cur_t.setText(fmt(v.t[i], 12))
         self.cur_v_title.setText(v.signal.name); self.cur_v.setText(f'{fmt(v.z[i, j], 4)} {v.signal.unit}')
         self.kin.set_marker(t); self.spec.set_marker(wl)
 
@@ -229,8 +238,30 @@ class ExplorePage(Page):
         self._cursor_ui()
 
     # ---- actions ----------------------------------------------------------------------------------------------
+    def _snap(self, wl, t):
+        return float(self.view.wl[nearest(self.view.wl, wl)]), float(self.view.t[nearest(self.view.t, t)])
+
+    def _typed(self, axis):
+        if self.ds is None:
+            return
+        grid, unit, field = ((self.view.wl, self.view.wl_unit, self.cur_wl),
+                             (self.view.t, self.view.t_unit, self.cur_t))[axis]
+        try:
+            value = parse_float(field.text())
+            if not np.isfinite(value) or not grid.min() <= value <= grid.max():
+                raise ValueError
+        except ValueError:
+            self.cur_error.setText(f'请输入 {grid.min():.7g} 至 {grid.max():.7g} {unit} 范围内的数值')
+            self.cur_error.show()
+            self._cursor_ui()
+            return
+        pos = list(self.s.cursor)
+        pos[axis] = value
+        self.cursor_to(*pos)
+
     def cursor_to(self, wl, t):
-        self.s.cursor = (wl, t)
+        self.cur_error.hide()
+        self.s.cursor = self._snap(wl, t)
         self.redraw_curves()
 
     def pin(self, axis):
