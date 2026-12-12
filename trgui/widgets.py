@@ -11,6 +11,39 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, 
 from . import style
 
 
+class ElidedLabel(QLabel):
+    """One line that shortens itself with … to the space it gets; the full text is in the tooltip."""
+
+    def __init__(self, kind: str = 'lbl'):
+        super().__init__()
+        self.setObjectName(kind)
+        self._full = ''
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setMinimumWidth(40)
+
+    def setText(self, text: str):
+        self._full = text or ''
+        self.setToolTip(self._full)
+        self._elide()
+
+    def text(self) -> str:
+        return self._full
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._elide()
+
+    def _elide(self):
+        super().setText(self.fontMetrics().elidedText(self._full, Qt.ElideRight, max(0, self.width() - 2)))
+
+
+def set_kind(w: QLabel, kind: str):
+    """Change a label's style class (e.g. quiet ↔ warn) and repaint it."""
+    if w.objectName() != kind:
+        w.setObjectName(kind)
+        w.style().unpolish(w); w.style().polish(w)
+
+
 def label(text: str, kind: str = 'lbl', wrap: bool = False) -> QLabel:
     w = QLabel(text)
     w.setObjectName(kind)
@@ -340,11 +373,11 @@ class ParamForm(QWidget):
         self.inputs = {}
         self.spec = []
 
-    def build(self, step: str, values: dict, template: dict | None = None, wl_unit: str = 'nm'):
+    def build(self, step: str, values: dict, template: dict | None = None, wl_unit: str = 'nm', placeholder=''):
         clear_layout(self.lay)
         self.inputs, self.spec = {}, PARAM_UI.get(step, [])
         if not self.spec:
-            self.lay.addWidget(label('这一步没有参数。', 'quiet'))
+            self.lay.addWidget(label(placeholder or '这一步没有参数。', 'quiet', wrap=bool(placeholder)))
         for name, title, kind, extra in self.spec:
             title = title.replace('(nm)', f'({wl_unit})') if wl_unit != 'nm' else title
             v = values.get(name)

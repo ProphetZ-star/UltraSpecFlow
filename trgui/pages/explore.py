@@ -145,7 +145,7 @@ class ExplorePage(Page):
         u = self.ds.wl_unit
         self.dwl_field.findChild(type(label(''))).setText(f'Δλ（± {u}）')
         self.ev_note.setText('光谱轴单位由处理链决定。要用 eV：在预处理“网格与单位”加“波长 → 能量”'
-                             + ('（TRPL 会乘 λ²/hc）' if self.ds.kind == 'TRPL' else '') + '，切片宽度随之按 eV 输入。')
+                             '，切片宽度随之按 eV 输入；该步默认不乘 λ²/hc。')
         self.map_btn.setText('加入出图 · 二维图')
         self.map_btn.setToolTip('ta_map · ' + ('顺序色标' if self.ds.kind == 'TRPL' else '发散色标'))
         self.redraw()

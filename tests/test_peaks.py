@@ -89,7 +89,7 @@ def test_peak_page_roundtrip_and_stale(tmp_path):
     assert not g.current() and not g.export.isEnabled()
     g.add_figure()
     assert len(s.project.figures) == 1
-    g.table.cellWidget(0,2).setChecked(True)
+    g.fixed_box(0).setChecked(True)
     g.run();wait()
     assert g.current() and g.result.values['center1'] == 505.
     g.lo.setText('490')

@@ -607,13 +607,14 @@ class Session(QObject):
 
     @staticmethod
     def run_peaks(ds, settings):
-        return fit_peaks(ds, **settings)
+        # skip_svd chooses the data (see fit_dataset); it is not a fit parameter.
+        return fit_peaks(ds, **{k: v for k, v in settings.items() if k != 'skip_svd'})
 
-    def peak_trace(self, delay, rel_width):
-        return spectrum(self.processed(), delay, rel_width)
+    def peak_trace(self, delay, rel_width, skip_svd: bool = True):
+        return spectrum(self.fit_dataset(skip_svd), delay, rel_width)
 
-    def export_peaks(self, result, path):
-        export.peak_table(result, self.processed(), path)
+    def export_peaks(self, result, path, skip_svd: bool = True):
+        export.peak_table(result, self.fit_dataset(skip_svd), path)
 
     # ---- series: fit snapshots, independent of each entry's interactive fit ----
     def update_metadata(self, edits):
@@ -658,7 +659,7 @@ class Session(QObject):
                 if entry.sha256 and ds.meta['source_sha256'] != entry.sha256:
                     raise ValueError('文件内容已变，请核对后重导')
                 ds = ds.with_(meta={**ds.meta, **entry.meta})
-                skip = ('svd_denoise',) if mode == 'fit' and settings.get('skip_svd', True) else ()
+                skip = ('svd_denoise',) if mode in ('fit', 'peaks') and settings.get('skip_svd', True) else ()
                 ds = recipe.apply(ds, skip=skip)
                 if settings['wl_unit'] != ds.wl_unit:
                     raise ValueError('光谱单位不一致，请统一后运行')
@@ -692,9 +693,16 @@ class Session(QObject):
         record = (entry.analysis or {}).get('series_' + mode)
         if not record:
             return dict(error='待计算')
-        if self.data_key(entry, record['settings']) != record['key']:
+        if self.data_key(entry, record['settings']) != record['key'] \
+                or (mode == 'peaks' and self.peaks_used_svd(entry, record['settings'])):
             return dict(error='已过期，请重新运行')
         return record
+
+    def peaks_used_svd(self, entry, params) -> bool:
+        """A peak result or figure from before 1.0.2 (no 'skip_svd' saved) was computed on SVD-denoised data; it
+        is outdated when the entry's chain really has an SVD step, since peak fits now leave that step out."""
+        return 'skip_svd' not in (params or {}) and any(
+            e['step'] == 'svd_denoise' and e.get('enabled', True) for e in self.recipe(entry).entries)
 
     def record_peaks(self, settings, result):
         self.entry.analysis = dict(self.entry.analysis or {})
@@ -752,6 +760,8 @@ class Session(QObject):
             return spec['status']
         if not (0 <= spec.get('entry', -1) < len(self.entries)):
             return 'failed'
+        if spec.get('what') == 'peaks' and self.peaks_used_svd(self.entries[spec['entry']], spec.get('params')):
+            return 'stale'
         return 'ok' if spec.get('generated_key') == self.figure_key(spec) else 'stale'
 
     def figure_key(self, spec: dict) -> str:
@@ -821,7 +831,9 @@ class Session(QObject):
             notes.append(f'{model}拟合（时间单位 {ds.t_unit}） · {params}')
             stats = {}
         elif spec['what'] == 'peaks':
-            ds = self.processed(entry=entry)
+            p.setdefault('skip_svd', True)   # a pre-1.0.2 task is rebuilt the 1.0.2 way and records that
+            self.dirty = True
+            ds = self.processed(entry=entry, skip=('svd_denoise',) if p['skip_svd'] else ())
             result = self.run_peaks(ds, p)
             job = export.peak_job(result, ds, csv_dir, name)
             export.peak_table(result, ds, Path(csv_dir) / f'{name}_峰参数.csv')

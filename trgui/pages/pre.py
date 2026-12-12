@@ -63,7 +63,9 @@ class PrePage(Page):
         self.r_plot = pg.PlotWidget(); styled_plot(self.r_plot.getPlotItem(), '轮次', '相关系数 r')
         self.r_plot.scene().sigMouseClicked.connect(self._round_click)
         self.r_note = label('', 'lbl', wrap=True)
-        self.r_card.add(self.r_plot); self.r_card.add(hbox(self.r_note, margins=(10, 4, 10, 8)), 0)
+        self.r_empty = label('', 'quiet', wrap=True); self.r_empty.setAlignment(Qt.AlignCenter); self.r_empty.hide()
+        self.r_card.add(self.r_plot); self.r_card.add(self.r_empty)
+        self.r_card.add(hbox(self.r_note, margins=(10, 4, 10, 8)), 0)
         self.views.addWidget(self.r_card)
         # chirp
         self.c_card = Card('处理前的二维图 · 白线为当前 t₀(λ)，圆点为估计点（× 为剔除的离群点）')
@@ -145,7 +147,7 @@ class PrePage(Page):
                                     '只对这份数据成立的改动（剔除某一轮、手放的 t₀ 点）存为覆盖，优先于模板。')
         if self.step is None:
             self.h_stage.setText(''); self.h_title.setText('处理链是空的'); self.h_hint.setText('用左侧“添加步骤”。')
-            self.form.build('to_energy', {}); self.diag.setText('')
+            self.form.build('', {}, placeholder='处理链里还没有步骤，没有可编辑的参数。'); self.diag.setText('')
             self.apply_btn.setEnabled(False); self.reset_btn.setEnabled(False); self.remove_btn.setEnabled(False)
             return
         st = STEPS[self.step]
@@ -232,10 +234,14 @@ class PrePage(Page):
         corr = round_correlation(self.before)
         used = self.after.round_used
         n = len(corr)
+        # One round: an empty axis would only show meaningless ticks, so say it in the middle of the card.
+        self.r_plot.setVisible(n >= 2); self.r_empty.setVisible(n < 2); self.r_note.setVisible(n >= 2)
         if n < 2:
-            self.r_note.setText(f'这份数据只有 {n} 轮，没有可比较的轮次。')
+            self.r_empty.setText(f'这份数据只有 {n} 轮，没有可比较的轮次，无需按轮次剔除。')
             return
         x = np.arange(1, n + 1)
+        step = max(1, int(np.ceil(n / 20)))
+        self.r_plot.getPlotItem().getAxis('bottom').setTicks([[(int(i), str(int(i))) for i in x[::step]], []])
         y = np.nan_to_num(corr, nan=0.0)
         self.r_plot.addItem(pg.BarGraphItem(x=x, height=y, width=0.6,
                                             brushes=[pg.mkBrush(style.ACCENT if u else '#c9ced6') for u in used],

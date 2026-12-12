@@ -7,7 +7,7 @@ import datetime as _dt
 import os
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QHeaderView, QLabel, QLineEdit, QSizePolicy, QSpinBox,
                                QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
@@ -36,13 +36,19 @@ class FiguresPage(Page):
         self.list_card.add_head(button('复制', 'small', self.duplicate))
         self.list_card.add_head(button('删除', 'small', self.delete))
         self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(['图', '数据', 'NatureStyle 预设', '尺寸 (mm)', '状态'])
+        self.table.setHorizontalHeaderLabels(['图', '数据', '预设', '尺寸 (mm)', '状态'])
+        self.table.horizontalHeaderItem(2).setToolTip('NatureStyle 预设')
         self.table.verticalHeader().hide()
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         hh = self.table.horizontalHeader()
-        hh.setSectionResizeMode(QHeaderView.ResizeToContents); hh.setSectionResizeMode(0, QHeaderView.Stretch)
+        # 图, 预设, 尺寸 and 状态 keep their full text; the data name takes what is left and is shortened in the
+        # middle (full name in the tooltip), so no column is pushed out of view by a long file name.
+        hh.setSectionResizeMode(QHeaderView.Interactive); self.table.setColumnWidth(0, 96)
+        hh.setSectionResizeMode(1, QHeaderView.Stretch)
+        self.table.setTextElideMode(Qt.ElideMiddle)
+        self._pixmap = None
         self.table.itemSelectionChanged.connect(self._selected)
         self.list_card.add(self.table)
         self.empty_note = label('还没有出图任务。在“探索”“拟合”“分析”页点“加入出图”。', 'quiet', wrap=True)
@@ -56,7 +62,7 @@ class FiguresPage(Page):
         self.prev_info = label('', 'quiet', wrap=True)
         self.prev_card.add(hbox(self.prev_info, margins=(10, 4, 10, 8)), 0)
         split.addWidget(self.prev_card)
-        split.setSizes([560, 420])
+        split.setSizes([620, 360])
         outer.addWidget(split)
         self._build_panel()
 
@@ -104,12 +110,17 @@ class FiguresPage(Page):
                      f'{o.get("width_mm", 60)} × {o.get("height_mm", 50)}', text]
             for c, t in enumerate(cells):
                 it = QTableWidgetItem(t)
+                it.setToolTip(t)
                 if c == 4:
                     it.setForeground(QColor(color))
                     if f.get('error'):
                         it.setToolTip(f['error'])
                 self.table.setItem(i, c, it)
         self.empty_note.setVisible(not figs)
+        self._fit_columns()
+        # A table filled while its page is hidden has no visible rows to measure: size the columns again
+        # once the event loop has laid the page out.
+        QTimer.singleShot(0, self._fit_columns)
         self.table.clearSelection()
         for i in sel:
             if i < len(figs):
@@ -146,10 +157,22 @@ class FiguresPage(Page):
         spec = self._spec()
         png = spec.get('png') if spec else None
         self.prev_card.setVisible(not narrow or bool(png and Path(png).is_file()))
-        header = self.table.horizontalHeader()
-        header.setSectionResizeMode(1, QHeaderView.Interactive if narrow else QHeaderView.ResizeToContents)
-        if narrow:
-            self.table.setColumnWidth(1, 105)
+        self._scale_preview()
+        self._fit_columns()
+
+    def _fit_columns(self):
+        # 预设, 尺寸 and 状态 get their full text plus slack: at fractional display scaling the drawn text is a few
+        # pixels wider than Qt measures it, and an exact fit would still be shortened with "…".
+        hh = self.table.horizontalHeader()
+        for c in (2, 3, 4):
+            texts = [self.table.item(r, c).text() for r in range(self.table.rowCount()) if self.table.item(r, c)]
+            need = max([self.table.fontMetrics().horizontalAdvance(t) for t in texts] + [hh.sectionSizeHint(c)])
+            self.table.setColumnWidth(c, need + 20)
+
+    def _scale_preview(self):
+        if self._pixmap is not None and not self._pixmap.isNull():
+            self.preview.setPixmap(self._pixmap.scaled(self.preview.size() * 0.95, Qt.KeepAspectRatio,
+                                                       Qt.SmoothTransformation))
 
     def _selected(self):
         if self._filling:
@@ -159,6 +182,7 @@ class FiguresPage(Page):
         for w in self.opt_box:
             w.setEnabled(f is not None)
         if f is None:
+            self._pixmap = None
             self.preview.clear(); self.prev_info.setText(''); return
         self._filling = True
         o = f['options']
@@ -171,10 +195,11 @@ class FiguresPage(Page):
         self._filling = False
         png = f.get('png')
         if png and Path(png).is_file():
-            pix = QPixmap(png)
-            self.preview.setPixmap(pix.scaled(self.preview.size() * 0.95, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            self._pixmap = QPixmap(png)
+            self._scale_preview()
             info = f'{f.get("last", "")} · {png}'
         else:
+            self._pixmap = None
             self.preview.clear(); self.preview.setText('（还没有生成）')
             info = ''
         params = f.get('params', {})

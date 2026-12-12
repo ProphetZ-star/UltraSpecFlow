@@ -12,7 +12,7 @@ from trcore import __version__
 from . import style
 from .session import Session
 from .sidebar import Sidebar
-from .widgets import label
+from .widgets import ElidedLabel, label
 
 PAGES = [('import', '导入'), ('pre', '预处理'), ('explore', '探索'), ('fit', '拟合'), ('ana', '分析'), ('fig', '出图')]
 
@@ -85,9 +85,9 @@ class MainWindow(QMainWindow):
             b.clicked.connect(lambda _=False, k=key: self.show_page(k))
             self.tab_group.addButton(b); tl.addWidget(b); self.tab_buttons[key] = b
         lay.addWidget(tabs)
-        lay.addStretch(1)
-        self.ds_label = label('', 'quiet')
-        lay.addWidget(self.ds_label)
+        self.ds_label = ElidedLabel('quiet')
+        self.ds_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        lay.addWidget(self.ds_label, 1)
         self.tpl_chip = QLabel(); self.tpl_chip.setObjectName('chipTpl')
         self.badge = QLabel(); self.badge.setObjectName('badge')
         lay.addWidget(self.tpl_chip); lay.addWidget(self.badge)

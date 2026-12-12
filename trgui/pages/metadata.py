@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QPushButton, QComboBox, QDialo
                                QTableWidget, QTableWidgetItem, QVBoxLayout)
 from ..session import (AXES, FIELDS, UNITS, DEFAULT_PATTERN, convert, display, parse_name,
                            point, suggested)
-from ..widgets import button, hbox, label, sec
+from ..widgets import button, hbox, label, sec, set_kind
 
 CHOICES = [('auto', '自动推荐'), ('', '不分系列')] + [(a, v[1] + '系列') for a, v in AXES.items()]
 
@@ -180,6 +180,7 @@ class MetadataDialog(QDialog):
         if any(r['notes'] for r in self.rows):
             note += '鼠标悬停可查看完整核对提示。'
         self.note.setText(note)
+        set_kind(self.note, 'warn' if count else 'quiet')
 
     def set_value(self, i, key, value, *, edited=True):
         if edited:
@@ -201,7 +202,7 @@ class MetadataDialog(QDialog):
             self.set_value(i, k, convert(k, item.text()))
         except ValueError as exc:
             self.set_value(i, k, self.rows[i]['meta'].get(k), edited=False)
-            self.note.setText(str(exc) + '，已恢复原值')
+            self.note.setText(str(exc) + '，已恢复原值'); set_kind(self.note, 'warn')
             return
         self.preview()
 
@@ -210,7 +211,7 @@ class MetadataDialog(QDialog):
         try:
             value = convert(k, self.value.text())
         except ValueError as exc:
-            self.note.setText(str(exc))
+            self.note.setText(str(exc)); set_kind(self.note, 'warn')
             return
         if not self.selected():
             self.note.setText('请先选中行')

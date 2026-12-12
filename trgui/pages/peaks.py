@@ -1,11 +1,14 @@
 """One delay slice, fitted in the current spectral unit."""
 from PySide6.QtCore import Qt, QSignalBlocker
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHeaderView, QLineEdit,
-                               QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout)
-from ..widgets import Card, button, label, sec, field, fmt, hbox, parse_float
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHeaderView, QLineEdit, QSpinBox, QSplitter,
+                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from ..widgets import Card, button, checkbox, label, sec, field, fmt, hbox, hr, parse_float
 from ..plotting import CurvePlot
 from .. import style
 from .base import Page
+
+# Same column order as the kinetics table: inputs, results, then 固定 last.
+INIT_COL, VALUE_COL, ERR_COL, FIX_COL = 1, 2, 3, 4
 
 
 class PeakPage(Page):
@@ -15,6 +18,7 @@ class PeakPage(Page):
         self.loading = True
         outer = QVBoxLayout(self.center)
         outer.setContentsMargins(0, 0, 0, 0)
+        content = QSplitter(Qt.Vertical); content.setChildrenCollapsible(False); content.setHandleWidth(8)
         self.card = Card('光谱峰拟合')
         self.add = self.card.add_head(button('加入出图', 'small', self.add_figure))
         self.curve, self.resid = CurvePlot(False), CurvePlot(False)
@@ -25,24 +29,26 @@ class PeakPage(Page):
         self.legend = self.curve.getPlotItem().addLegend(offset=(-8, 8), colCount=2, brush=(255,255,255,218))
         self.card.add(self.curve, 3)
         self.card.add(self.resid, 1)
-        outer.addWidget(self.card, 3)
+        content.addWidget(self.card)
         box = Card('峰参数 · 初值留空自动估计')
         self.export = box.add_head(button('导出参数表…', 'small', self.export_csv))
         self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(['参数', '初值', '固定', '拟合值', '标准误'])
+        self.table.setHorizontalHeaderLabels(['参数', '初值', '拟合值', '标准误', '固定'])
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(24)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Interactive)
         self.table.setColumnWidth(0, 184)
-        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(FIX_COL, QHeaderView.ResizeToContents)
         box.add(self.table)
         self.status = label('', 'quiet', wrap=True)
         self.warn = label('', 'warn', wrap=True)
         self.warn.hide()
         box.add(hbox(self.status, margins=(10, 3, 10, 2)), 0)
         box.add(hbox(self.warn, margins=(10, 0, 10, 3)), 0)
-        outer.addWidget(box, 2)
+        content.addWidget(box)
+        content.setSizes([470, 290])
+        outer.addWidget(content)
         p = self.panel
         p.add(sec('光谱切片'))
         self.delay, self.width = QLineEdit(), QLineEdit('5')
@@ -51,6 +57,7 @@ class PeakPage(Page):
         self.lo.setPlaceholderText('全谱'); self.hi.setPlaceholderText('全谱')
         self.unit_label = p.add(label('光谱范围'))
         p.add(hbox(self.lo, self.hi))
+        p.add(hr())
         p.add(sec('峰模型'))
         self.n = QSpinBox(); self.n.setRange(1, 4)
         self.shape, self.base, self.weights = QComboBox(), QComboBox(), QComboBox()
@@ -60,14 +67,21 @@ class PeakPage(Page):
             for text, value in items:
                 box.addItem(text, value)
         p.add(hbox(field('峰数', self.n), field('峰型', self.shape)))
-        p.add(field('基线', self.base)); p.add(field('权重', self.weights))
+        p.add(field('基线', self.base))
         p.add(label('幅度可正可负。面积是扣除基线后的全峰有符号积分。各分量以零为基准。线性基线的截距取拟合区间中点。', 'quiet', wrap=True))
+        p.add(hr())
+        p.add(sec('权重与数据'))
+        p.add(field('权重', self.weights))
+        self.skip_svd = checkbox('跳过 SVD 降噪步骤（推荐）', True,
+                                 tip='降噪后的残差和标准误偏小；与动力学拟合一样，默认用不含 SVD 的数据')
+        p.add(self.skip_svd)
         self.go = button('拟合光谱峰', 'primary', self.run)
         p.end(); p.add_foot(self.go)
         self.n.valueChanged.connect(self.rebuild)
         self.base.currentIndexChanged.connect(self.rebuild)
         self.weights.currentIndexChanged.connect(self.edited)
         self.shape.currentIndexChanged.connect(self.edited)
+        self.skip_svd.toggled.connect(self.edited)
         self.table.itemChanged.connect(self.edited)
         for field_ in (self.delay, self.width, self.lo, self.hi):
             field_.textChanged.connect(self.edited)
@@ -77,9 +91,9 @@ class PeakPage(Page):
         if self.loading or self.s.entry is None:
             return
         if initial is None:
-            initial = {k:self.table.item(i,1).text() for i,k in enumerate(self.names)}
-            fixed = {k for i,k in enumerate(self.names) if self.table.cellWidget(i,2).isChecked()}
-        ds = self.s.processed()
+            initial = {k:self.table.item(i,INIT_COL).text() for i,k in enumerate(self.names)}
+            fixed = {k for i,k in enumerate(self.names) if self.fixed_box(i).isChecked()}
+        ds = self.data()
         wl, y = ds.wl_unit, ds.signal.unit
         rows = []
         for i in range(1, self.n.value()+1):
@@ -95,16 +109,25 @@ class PeakPage(Page):
             self.table.setRowCount(len(rows))
             for i, (key, title) in enumerate(rows):
                 area = key.startswith('area')
-                for j, value in [(0, title), (1, str(initial.get(key, ''))), (3, '—'), (4, '—')]:
+                for j, value in [(0, title), (INIT_COL, str(initial.get(key, ''))), (VALUE_COL, '—'), (ERR_COL, '—')]:
                     it = QTableWidgetItem(value)
-                    if j != 1 or area:
+                    if j != INIT_COL or area:
                         it.setFlags(Qt.ItemIsEnabled)
                     self.table.setItem(i, j, it)
                 check = QCheckBox()
                 check.setChecked(key in fixed); check.setEnabled(not area)
                 check.toggled.connect(self.edited)
-                self.table.setCellWidget(i, 2, check)
+                cell = QWidget(); lay = QVBoxLayout(cell); lay.setContentsMargins(0, 0, 0, 0); lay.setAlignment(Qt.AlignCenter)
+                lay.addWidget(check)
+                self.table.setCellWidget(i, FIX_COL, cell)
         self.edited()
+
+    def fixed_box(self, row) -> QCheckBox:
+        return self.table.cellWidget(row, FIX_COL).findChild(QCheckBox)
+
+    def data(self):
+        """The data the peak fit sees: like the kinetics fit, without SVD denoising unless asked."""
+        return self.s.fit_dataset(self.skip_svd.isChecked())
 
     def refresh(self):
         e = self.s.entry
@@ -114,7 +137,7 @@ class PeakPage(Page):
             self.result = self.entry = None
             self.curve.reset(); self.resid.reset(); self.table.setRowCount(0)
             return
-        ds = self.s.processed()
+        ds = self.data()
         if self.entry is e and self.unit == ds.wl_unit:
             if self.result is not None and not self.current():
                 self.edited()
@@ -139,6 +162,7 @@ class PeakPage(Page):
         for box, key, default in [(self.base,'baseline','constant'), (self.shape,'shape','gaussian'),
                                   (self.weights,'weights','none')]:
             box.setCurrentIndex(box.findData(saved.get(key, default)))
+        self.skip_svd.setChecked(bool(saved.get('skip_svd', True)))
         self.loading = False
         self.rebuild(initial=saved.get('initial', {}), fixed=saved.get('fixed', []))
         if changed:
@@ -150,17 +174,18 @@ class PeakPage(Page):
     def settings(self):
         initial, fixed = {}, []
         for i, key in enumerate(self.names):
-            v = parse_float(self.table.item(i, 1).text(), True)
+            v = parse_float(self.table.item(i, INIT_COL).text(), True)
             if v is not None:
                 initial[key] = v
-            if self.table.cellWidget(i, 2).isChecked():
+            if self.fixed_box(i).isChecked():
                 if v is None:
                     raise ValueError('固定参数需要填写初值')
                 fixed.append(key)
         return dict(n=self.n.value(), baseline=self.base.currentData(), shape=self.shape.currentData(),
                     delay=parse_float(self.delay.text()), rel_width=parse_float(self.width.text())/100,
                     bounds=[parse_float(box.text(), True) for box in (self.lo, self.hi)],
-                    initial=initial, fixed=fixed, weights=self.weights.currentData(), wl_unit=self.unit)
+                    initial=initial, fixed=fixed, weights=self.weights.currentData(), wl_unit=self.unit,
+                    skip_svd=self.skip_svd.isChecked())
 
     def fingerprint(self):
         try:
@@ -180,14 +205,14 @@ class PeakPage(Page):
         self.warn.clear(); self.warn.hide()
         with QSignalBlocker(self.table):
             for i in range(self.table.rowCount()):
-                for j in (3,4):
+                for j in (VALUE_COL, ERR_COL):
                     self.table.item(i,j).setText('—')
         self.preview()
 
     def preview(self):
         self.legend.clear()
         self.curve.reset(); self.resid.reset()
-        ds = self.s.processed()
+        ds = self.data()
         if ds is None:
             return
         self.curve.getPlotItem().getAxis('left').setLabel(ds.signal.label)
@@ -199,7 +224,7 @@ class PeakPage(Page):
             try:
                 delay, width = parse_float(self.delay.text()), parse_float(self.width.text())/100
                 if ds.t.min() <= delay <= ds.t.max() and 0 <= width < float('inf'):
-                    trace = self.s.peak_trace(delay, width)
+                    trace = self.s.peak_trace(delay, width, self.skip_svd.isChecked())
                     self.curve.line(trace['wl'], trace['y'], style.TEXT_2)
             except ValueError:
                 pass
@@ -220,7 +245,7 @@ class PeakPage(Page):
             self.warn.show()
             self.warn.setText('请核对数值，并为所有固定项填写初值')
             return
-        key, entry, ds = self.fingerprint(), self.entry, self.s.processed()
+        key, entry, ds = self.fingerprint(), self.entry, self.data()
         self.go.setEnabled(False)
 
         def done(r):
@@ -232,8 +257,8 @@ class PeakPage(Page):
             self.add.setEnabled(True); self.export.setEnabled(True)
             with QSignalBlocker(self.table):
                 for i,k in enumerate(self.names):
-                    self.table.item(i,3).setText(fmt(r.values[k], 7))
-                    self.table.item(i,4).setText(fmt(r.errors.get(k), 4) or '—')
+                    self.table.item(i,VALUE_COL).setText(fmt(r.values[k], 7))
+                    self.table.item(i,ERR_COL).setText(fmt(r.errors.get(k), 4) or '—')
             desc = 'χ²ᵣ（按轮间标准误加权）' if r.weighted else '残差方差（未加权，信号²）'
             self.status.setText(f'{desc} = {r.chi:.6g} · {len(r.x)} 点')
             self.warn.setText('；'.join(r.warnings))
@@ -256,4 +281,4 @@ class PeakPage(Page):
         if self.current():
             path, _ = QFileDialog.getSaveFileName(self.center, '导出峰参数', 'peaks.csv', 'CSV (*.csv)')
             if path and self.current():
-                self.s.export_peaks(self.result, path)
+                self.s.export_peaks(self.result, path, self.skip_svd.isChecked())

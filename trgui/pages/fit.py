@@ -53,6 +53,7 @@ class FitPage(Page):
         self.resid = CurvePlot(time_axis=True)
         self.resid.setMaximumHeight(150)
         self.resid.setXLink(self.curve)
+        self.curve.getPlotItem().getAxis('bottom').setStyle(showValues=False)  # the residual plot carries the time ticks
         self.curve_card.add(self.curve, 3)
         self.curve_card.add(self.resid, 1)
         content.addWidget(self.curve_card)
@@ -62,6 +63,7 @@ class FitPage(Page):
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(['参数', '初值（输入）', '拟合值', '± 局部', '± 轮间', '固定'])
         self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(24)
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(QHeaderView.Stretch)
         self.table_card.add(self.table)
