@@ -267,6 +267,11 @@ class PinLegend(QScrollArea):
             c = Chip(i, text if available else text + '（超范围）', colors[i % len(colors)], pin['hidden'] or not available)
             c.toggled.connect(self.toggled); c.removed.connect(self.removed)
             self.lay.addWidget(c)
+        # Qt normally queues showing new children of an already visible layout.
+        # Hidden rows contribute zero size until then, even if the plot never resizes.
+        for i in range(self.lay.count()):
+            self.lay.itemAt(i).widget().show()
+        self.lay.invalidate()
         self.lay.activate()
         self.place()
         self.show()

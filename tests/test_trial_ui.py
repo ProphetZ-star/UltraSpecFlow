@@ -146,3 +146,24 @@ def test_colorbar_reserves_text_space(ui):
     _, _, e, _ = ui
     axis = e.map.bar.getAxis('right')
     assert axis.fixedWidth is None and axis.style['autoExpandTextSpace']
+
+
+def test_pin_legend_rebuilt_in_visible_view(ui):
+    app, w, e, _ = ui
+    w.resize(1440, 900)
+    app.processEvents()
+    w.s.entry.pins.clear()
+    for i in range(8):
+        w.s.pin('wl', 510 + i)
+        w.s.pin('t', i / 2)
+    for width, height in [(1440, 900), (1180, 720), (1440, 900)]:
+        w.resize(width, height)
+        for _ in range(3):
+            app.processEvents()
+        e.redraw_curves()
+        app.processEvents()
+        for legend in (e.kin_pins, e.spec_pins):
+            assert legend.width() >= 80 and legend.height() >= 42
+            assert legend.lay.count() == 9
+            assert legend.lay.itemAt(8).widget().isVisible()
+            assert legend.verticalScrollBar().maximum() > 0
