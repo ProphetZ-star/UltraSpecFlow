@@ -140,3 +140,9 @@ def test_context_pin_and_restore(ui):
         plot.vb.scaleBy((.3, .3))
         plot.reset_view()
         np.testing.assert_allclose(old, plot.vb.viewRange())
+
+
+def test_colorbar_reserves_text_space(ui):
+    _, _, e, _ = ui
+    axis = e.map.bar.getAxis('right')
+    assert axis.fixedWidth is None and axis.style['autoExpandTextSpace']

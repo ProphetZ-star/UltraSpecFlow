@@ -272,7 +272,10 @@ class MapView(QWidget):
         self.plot.getAxis('bottom').setLabel(f'{"Wavelength" if ds.wl_unit == "nm" else "Energy"} ({ds.wl_unit})',
                                              color=style.TEXT_2)
         self.plot.getAxis('left').setLabel(f'Delay ({ds.t_unit})', color=style.TEXT_2)
-        self.bar.getAxis('right').setLabel(ds.signal.label, color=style.TEXT_2)
+        bar_axis = self.bar.getAxis('right')
+        bar_axis.setWidth(None)  # let AxisItem reserve both the measured tick width and rotated title
+        bar_axis.setStyle(autoExpandTextSpace=True, tickTextOffset=5)
+        bar_axis.setLabel(ds.signal.label, color=style.TEXT_2)
         self.plot.setTitle(title, color=style.TEXT_2, size='8pt') if title else self.plot.setTitle(None)
         self.default_rect = rect
         self.restore_view()
