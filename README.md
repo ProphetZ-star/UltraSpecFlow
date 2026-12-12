@@ -5,6 +5,26 @@ Ultrafast Spectroscopy Data Processing and Analysis Platform
 
 原名 TR Studio。项目文件使用 .usf，兼容 .trsproj。界面「帮助 → 关于 UltraSpecFlow」显示当前版本。
 
+当前版本 **1.0.0** · [更新记录](CHANGELOG.md)
+
+## 在 Windows 上安装与启动
+
+下载并解压仓库，安装 64 位 Python 3.14。在含 requirements.txt 的项目根目录打开 PowerShell，依次执行以下命令。
+
+```powershell
+py -3.14 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\pythonw.exe .\UltraSpecFlow.pyw
+```
+
+要从桌面启动，运行一次以下脚本。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\CreateShortcut.ps1
+```
+
+桌面上的 UltraSpecFlow 快捷方式使用本项目的 pythonw.exe，起始位置为“文档”。已有同名快捷方式时会先询问。移动仓库后，请确认虚拟环境仍可运行，再执行脚本更新路径。脚本不建立文件关联。启动日志位于 `_out\logs`。日常处理和 CSV 导出无需 Origin，出版绘图所需的配套环境见下文「环境与测试」。
+
 从 Kerr Studio 拆出来的离线处理软件：处理 Kerr 门控 TRPL 和二维瞬态吸收（TA）数据，出版图交给 NatureStyle。
 设计见画布 https://claude.ai/artifact/Wt9PF5gXUTP5LkvfzNVFGJ 。
 
