@@ -417,6 +417,20 @@ def run_jobs(jobs: list[FigureJob], out_dir, plotting: Plotting | None = None, w
     return result
 
 
+def _trend_label(metric):
+    """Use Origin's own Greek and subscript escapes on the published axes."""
+    single = {'offset':'Offset', 'slope':'Baseline slope', 't0':r'\i(t)\-(0)',
+              'fwhm':'IRF FWHM', 'beta':r'\g(b)', 'k':'Rate constant'}
+    for prefix, title in [('center','center'), ('amp','height'), ('area','area'), ('fwhm','FWHM'),
+                          ('tau', r'\g(t)'), ('A',r'\i(A)')]:
+        index = metric[len(prefix):]
+        if metric.startswith(prefix) and index.isdigit():
+            if prefix in ('tau', 'A'):
+                return title + rf'\-({index})'
+            return f'Peak {index} {title}'
+    return single.get(metric, metric)
+
+
 def series_trend(points, folder, axis, metric, yunit):
     """Write all replicates, with no interpolation or logarithmic transform."""
     from .series import AXES
@@ -427,7 +441,7 @@ def series_trend(points, folder, axis, metric, yunit):
     if len(points) < 2 or not np.isfinite(points).all():
         raise ValueError('趋势图需要至少两个有效结果')
     xtitle = origin_title(titles[axis], AXES[axis][2].replace('cm⁻²', r'cm\+(-2)'))
-    ytitle = origin_title(metric, yunit.replace('counts s⁻¹', r'counts s\+(-1)'))
+    ytitle = origin_title(_trend_label(metric), yunit.replace('counts s⁻¹', r'counts s\+(-1)'))
     path = Path(folder) / 'trend.csv'
     path.parent.mkdir(parents=True, exist_ok=True)
     np.savetxt(path, points, delimiter=',', header='X,Y', comments='', fmt='%.15g')

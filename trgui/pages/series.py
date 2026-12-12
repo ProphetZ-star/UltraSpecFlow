@@ -30,6 +30,10 @@ def unit_of(name, row):
         return 'ps'
     if name.startswith(('center', 'fwhm')):
         return wl
+    if name == 'slope':
+        return (signal or '1') + ' / ' + wl
+    if name == 'k':
+        return f'1 / ({signal} · ps)' if signal else '1 / ps'
     if name.startswith('area'):
         return f'{signal} · {wl}'.strip(' ·')
     if name.startswith(('A', 'amp')) or name in ('offset','base'):
@@ -231,7 +235,8 @@ class SeriesPage(Page):
             previous = self.metric.currentData()
             self.metric.clear()
             for k in self.names:
-                title = k
+                title = {'offset':'偏置', 'slope':'基线斜率', 't0':'时间零点', 'fwhm':'仪器响应半高全宽',
+                         'beta':'拉伸指数 β', 'k':'速率常数 k'}.get(k, k)
                 for prefix, text in [('center','峰位 '),('amp','峰高 '),('area','峰面积 '),('fwhm','半高全宽 '),
                                      ('tau','寿命 τ'),('A','幅度 A')]:
                     if k.startswith(prefix) and k[len(prefix):].isdigit():

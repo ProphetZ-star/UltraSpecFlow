@@ -269,3 +269,11 @@ def test_candidate_review_never_guesses_or_overwrites():
     assert parse_name('S_515nm.csv', '{样品}_{激发波长}nm')[0]['excitation_nm'] == 515
     d.deleteLater()
     app.processEvents()
+
+
+@pytest.mark.parametrize('name,title', [('center1', 'Peak 1 center'), ('tau2', r'\g(t)\-(2)'),
+                                        ('amp3', 'Peak 3 height'), ('fwhm4', 'Peak 4 FWHM'),
+                                        ('area1', 'Peak 1 area'), ('A2',r'\i(A)\-(2)')])
+def test_origin_parameter_labels(name, title):
+    from trcore.export import _trend_label
+    assert _trend_label(name) == title
