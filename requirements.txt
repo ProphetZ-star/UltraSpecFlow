@@ -1,6 +1,2 @@
-numpy>=2.3
-scipy>=1.16
-h5py>=3.14
-PySide6-Essentials>=6.10
-pyqtgraph>=0.14
+-r requirements.lock
 pytest>=8

@@ -7,23 +7,35 @@ Ultrafast Spectroscopy Data Processing and Analysis Platform
 
 当前版本 **1.0.0** · [更新记录](CHANGELOG.md)
 
-## 在 Windows 上安装与启动
+## 在新电脑上使用
 
-下载并解压仓库，安装 64 位 Python 3.14。在含 requirements.txt 的项目根目录打开 PowerShell，依次执行以下命令。
+Windows x64 的自动启动入口支持 **64 位 CPython 3.14 标准版**（最低支持 3.14，实测 3.14.3）。请从 [Python 官网](https://www.python.org/downloads/windows/) 安装，保留 Tcl/Tk、pip 和 venv。启动器不会安装或修改系统 Python。其他版本未验收。
 
-```powershell
-py -3.14 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\pythonw.exe .\UltraSpecFlow.pyw
-```
+1. 将仓库完整解压到有写入权限的本地目录，无需从旧电脑复制 .venv。首次安装请保持联网。
+2. 双击根目录 **Start.vbs**。首次启动自动创建 .venv，按 requirements.lock 安装运行依赖，验证后调用 UltraSpecFlow.pyw。安装窗口会显示步骤、等待时间及可用的包大小或下载进度。安装期间请勿移动目录。
+3. 后续仍双击同一入口。正常时不运行 pip。发现组件损坏会尝试修复，失败自动重试一次。请按提示检查网络、磁盘空间与写入权限，关闭占用环境的窗口后重新双击。安装日志见 _out\logs\setup.log，应用日志见同目录的 UltraSpecFlow 日期.log。
 
-要从桌面启动，运行一次以下脚本。
+日常处理和导出 CSV 只需要上述 Python 环境，装好后可以离线使用。生成出版图另外需要 Origin、Origin MCP 的 Python 和 NatureStyle。用环境变量 `USF_ORIGIN_PYTHON` 和 `USF_NATURESTYLE` 分别指定解释器文件和绘图目录。缺少绘图工具时，出图页会提示并保留 CSV 导出。
+
+### 桌面快捷方式
+
+在项目根目录的 PowerShell 中执行一次（创建快捷方式时可以还没有 .venv）。
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\CreateShortcut.ps1
 ```
 
-桌面上的 UltraSpecFlow 快捷方式使用本项目的 pythonw.exe，起始位置为“文档”。已有同名快捷方式时会先询问。移动仓库后，请确认虚拟环境仍可运行，再执行脚本更新路径。脚本不建立文件关联。启动日志位于 `_out\logs`。日常处理和 CSV 导出无需 Origin，出版绘图所需的配套环境见下文「环境与测试」。
+快捷方式 UltraSpecFlow 调用同一个 Start.vbs，起始位置为“文档”。已有同名快捷方式会先询问。移动项目后请重新运行脚本。不建立文件关联。
+
+### 手动安装与启动
+
+若系统策略禁用 Windows Script Host，可在项目根目录用 PowerShell 手动安装。以下命令使用 Python 启动器 py。
+
+```powershell
+py -3.14 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.lock
+.\.venv\Scripts\pythonw.exe .\UltraSpecFlow.pyw
+```
 
 从 Kerr Studio 拆出来的离线处理软件：处理 Kerr 门控 TRPL 和二维瞬态吸收（TA）数据，出版图交给 NatureStyle。
 设计见画布 https://claude.ai/artifact/Wt9PF5gXUTP5LkvfzNVFGJ 。

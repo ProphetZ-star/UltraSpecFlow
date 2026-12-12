@@ -2,12 +2,12 @@
     [string]$OutputDirectory = [Environment]::GetFolderPath('DesktopDirectory')
 )
 $ErrorActionPreference = 'Stop'
-$python = Join-Path $PSScriptRoot '.venv\Scripts\pythonw.exe'
-$entry = Join-Path $PSScriptRoot 'UltraSpecFlow.pyw'
+$hostExe = Join-Path $env:SystemRoot 'System32\wscript.exe'
+$entry = Join-Path $PSScriptRoot 'Start.vbs'
 $icon = Join-Path $PSScriptRoot 'trgui\assets\UltraSpecFlow.ico'
-foreach ($file in @($python, $entry, $icon)) {
+foreach ($file in @($hostExe, $entry, $icon)) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
-        throw "未找到 $file，请检查项目位置及 .venv 环境。"
+        throw "未找到 $file，请检查项目位置和 Windows Script Host。"
     }
 }
 $folder = Get-Item -LiteralPath $OutputDirectory
@@ -19,7 +19,7 @@ if (Test-Path -LiteralPath $path) {
     if ($answer -ne 6) { return }
 }
 $link = $shell.CreateShortcut($path)
-$link.TargetPath = $python
+$link.TargetPath = $hostExe
 $link.Arguments = '"' + $entry + '"'
 $link.WorkingDirectory = [Environment]::GetFolderPath('MyDocuments')
 $link.IconLocation = "$icon,0"
