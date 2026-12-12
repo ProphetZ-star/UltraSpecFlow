@@ -396,6 +396,9 @@ class FitPage(Page):
             self.stats.setText('数据或设置已改，拟合结果已过期，请重新拟合后导出。')
         self._enable_outputs(self.result is not None)
         mode = self.tscale.value()
+        if mode != self.curve.scale.mode:
+            # A manual zoom is in the old coordinates. The residual follows this X axis.
+            self.curve.getViewBox().enableAutoRange(x=True)
         self.curve.set_scale(mode); self.resid.set_scale(mode)
         self.curve.reset(); self.resid.reset()
         ds = self.s.fit_dataset(self.skip_svd.isChecked())

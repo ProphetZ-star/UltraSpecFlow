@@ -79,6 +79,8 @@ class TimeAxisItem(pg.AxisItem):
 
     def tickValues(self, minVal, maxVal, size):
         mode = self.scale_.mode
+        if not (np.isfinite(minVal) and np.isfinite(maxVal) and maxVal > minVal):
+            return []
         if mode == 'linear':
             return super().tickValues(minVal, maxVal, size)
         major, minor = [], []
@@ -86,20 +88,23 @@ class TimeAxisItem(pg.AxisItem):
             lin_hi = min(maxVal, SPLIT)
             if minVal < lin_hi:
                 major += [v for v in _nice_linear(minVal, lin_hi, 4) if v <= SPLIT + 1e-9]
-            t_lo = max(SPLIT, float(self.scale_.inv(max(minVal, SPLIT))))
-            t_hi = float(self.scale_.inv(maxVal))
-        else:
-            t_lo, t_hi = 10 ** minVal, 10 ** maxVal
-        decades = np.log10(t_hi / t_lo) if t_hi > t_lo > 0 else 1.0
-        span = maxVal - minVal
-        frac = (float(self.scale_.fwd(t_hi)) - float(self.scale_.fwd(t_lo))) / span if span > 0 else 1.0
-        self._px_decade = size * max(frac, 1e-6) / max(decades, 1e-6)    # pixels per decade, for the labels
-        if t_hi > t_lo:
-            for d in range(int(np.floor(np.log10(t_lo))), int(np.ceil(np.log10(t_hi))) + 1):
-                for m in range(1, 10):
-                    t = m * 10.0 ** d
-                    if t_lo - 1e-12 <= t <= t_hi * (1 + 1e-12) and (mode == 'log' or t >= SPLIT):
-                        (major if m == 1 else minor).append(float(self.scale_.fwd(t)))
+        # Qt can paint the new scale with the previous linear view limits.
+        # Work in log10(time) directly: never exponentiate a stale limit in ps.
+        width = DECADE if mode == 'linlog' else 1.0
+        origin = SPLIT - width * np.log10(SPLIT) if mode == 'linlog' else 0.0
+        left = max(minVal, SPLIT) if mode == 'linlog' else minVal
+        lo = max(-307., (left - origin) / width)
+        hi = min(308., (maxVal - origin) / width)
+        self._px_decade = size * width / (maxVal - minVal)
+        if hi >= lo:
+            # Thin out transient, very wide ranges to keep painting responsive.
+            stride = max(1, int(np.ceil((hi - lo) / max(1, size / 24))))
+            for d in range(int(np.floor(lo)), int(np.floor(hi)) + 1, stride):
+                for m in range(1, 10 if stride == 1 else 2):
+                    exponent = d + np.log10(m)
+                    if lo - 1e-12 <= exponent <= hi + 1e-12:
+                        pos = origin + width * exponent
+                        (major if m == 1 else minor).append(float(pos))
         if mode == 'linlog' and minVal <= SPLIT <= maxVal:
             major.append(SPLIT)
         major = sorted(set(round(v, 9) for v in major))
@@ -113,7 +118,15 @@ class TimeAxisItem(pg.AxisItem):
         shown = {1} | ({2, 5} if px >= 110 else set()) | (set(range(3, 10)) if px >= 420 else set())
         out = []
         for v in values:
-            t = float(self.scale_.inv(v))
+            # A queued label request can also belong to the previous scale.
+            if not np.isfinite(v):
+                out.append('')
+                continue
+            with np.errstate(over='ignore', under='ignore', invalid='ignore'):
+                t = float(self.scale_.inv(v))
+            if not np.isfinite(t) or (self.scale_.mode == 'log' and t < np.finfo(float).tiny):
+                out.append('')
+                continue
             if t == 0:
                 t = 0.0  # numpy ceil can produce a signed zero
             log_part = self.scale_.mode == 'log' or t > SPLIT + 1e-9
