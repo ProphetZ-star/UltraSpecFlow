@@ -1,4 +1,4 @@
-"""Project files (.trsproj, JSON): which raw files, how they were imported and processed, and the figure jobs.
+"""Project files (.usf and legacy .trsproj, JSON): which raw files, how they were imported and processed, and the figure jobs.
 
 Raw data is never copied: each entry keeps the source path and its SHA-256, and opening a project re-imports
 the file and re-applies the recipe. A relative source path is relative to the project file, for loading and for
@@ -132,12 +132,15 @@ class Project:
         return problems
 
     def save(self, path=None):
-        self.path = Path(path or self.path)
+        target = Path(path or self.path)
+        if path and not target.suffix:
+            target = target.with_suffix('.usf')
         data = dict(version=VERSION, entries=[e.__dict__ for e in self.entries], figures=self.figures,
                     templates=self.templates)
-        tmp = self.path.with_name(self.path.name + '.tmp')
+        tmp = target.with_name(target.name + '.tmp')
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
-        os.replace(tmp, self.path)
+        os.replace(tmp, target)
+        self.path = target
         return self.path
 
     def load(self, entry: Entry):

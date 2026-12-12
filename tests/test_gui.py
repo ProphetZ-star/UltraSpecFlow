@@ -46,7 +46,7 @@ def test_every_page_renders(win):
         win.s.set_current(i); win.wait()
         for key in ('pre', 'explore', 'fit', 'ana', 'fig', 'import'):
             win.show_page(key); win.wait()
-    assert 'TR Studio' in win.windowTitle()
+    assert 'UltraSpecFlow' in win.windowTitle()
 
 
 def test_scopes_template_vs_override(win):

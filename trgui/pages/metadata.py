@@ -13,7 +13,30 @@ CHOICES = [('auto', '自动推荐'), ('', '不分系列')] + [(a, v[1] + '系列
 
 
 def filename_prefs():
-    return QSettings('TR Studio', 'FilenameTemplates')
+    return QSettings('UltraSpecFlow', 'FilenameTemplates')
+
+
+def migrate_filename_prefs(old=None, current=None):
+    if old is None:
+        old = QSettings('TR Studio', 'FilenameTemplates')
+    if current is None:
+        current = filename_prefs()
+    if current.value('legacy_imported', False, type=bool):
+        return
+    for key in old.allKeys():
+        if not current.contains(key):
+            current.setValue(key, old.value(key))
+        elif key == 'patterns':
+            try:
+                legacy = json.loads(old.value(key))
+                existing = json.loads(current.value(key))
+            except (TypeError, ValueError):
+                continue
+            if isinstance(legacy, dict) and isinstance(existing, dict):
+                current.setValue(key, json.dumps({**legacy, **existing}, ensure_ascii=False))
+    if old.allKeys():
+        current.setValue('legacy_imported', True)
+        current.sync()
 
 
 def bare_mode():

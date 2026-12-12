@@ -1,4 +1,9 @@
-# TR Studio（暂名）· 时间分辨光谱处理
+# UltraSpecFlow（USF）
+
+超快光谱数据处理与分析平台
+Ultrafast Spectroscopy Data Processing and Analysis Platform
+
+原名 TR Studio。项目文件使用 .usf，兼容 .trsproj。界面「帮助 → 关于 UltraSpecFlow」显示当前版本。
 
 从 Kerr Studio 拆出来的离线处理软件：处理 Kerr 门控 TRPL 和二维瞬态吸收（TA）数据，出版图交给 NatureStyle。
 设计见画布 https://claude.ai/artifact/Wt9PF5gXUTP5LkvfzNVFGJ 。
@@ -23,14 +28,14 @@
 | 双分子模型发散 | 改为 A / (1 + k\|A\|t)：A 的符号是信号符号，\|A\| 定衰减尺度 |
 | 光谱轮间误差 | 先逐轮平均延时窗口，再算轮间标准误（共享偏置的例子由 0.354 改为正确的 0.500） |
 | χ²ᵣ 含义 | 未加权时界面显示“残差方差（不是拟合优度）”，按 σ 加权时才称 χ²ᵣ |
-| 拟合出图 | 使用 TR Studio 的拟合列直接画观测、拟合、残差及可用的 IRF。 |
+| 拟合出图 | 使用 UltraSpecFlow 的拟合列直接画观测、拟合、残差及可用的 IRF。 |
 | 导出删整行 | 二维图里少量孤立缺失点（≤ 5 % 列）只为画图沿波长补齐，更多才删行；删了多少、补了多少显示在出图任务详情里；同时写完整数据表 `_全部数据.csv`（空格 = 无值） |
 | “仅此数据”移除步骤删了模板 | 单数据范围下变为本数据停用（覆盖），模板不变；模板范围按钮写明“影响 N 份数据”，多于一份要确认 |
 | 拟合只在内存 | 单曲线和全局分析的设置与结果摘要存进项目（`Entry.analysis`）；重开项目后拟合页按原设置自动重拟合，分析页恢复设置 |
 | 替换源文件后缓存与出图状态不变 | 读文件的缓存键和数据指纹含文件大小与修改时间，处理链和拟合里引用的响应、IRF 文件也计入；出图任务自己的设置也进指纹 |
 | 相对路径检查与加载不一致 | 统一按项目文件所在目录解析；`Project.relink()` 可把条目指向移动后的文件 |
 | 外部 R(λ) 极小值 | `apply_response` 把低于峰值 5 % 的像素设为无响应（与 Kerr Studio 相同，可调） |
-| 去拟合不带宽度、出图不带归一化 | 探索页带中心和半宽到拟合页；动力学和光谱出图按屏幕上的归一化方式（峰 / 某点 / 面积）在 TR Studio 里算好写入 CSV |
+| 去拟合不带宽度、出图不带归一化 | 探索页带中心和半宽到拟合页；动力学和光谱出图按屏幕上的归一化方式（峰 / 某点 / 面积）在 UltraSpecFlow 里算好写入 CSV |
 | 图表可读性 | 对数段按每个数量级的像素宽度决定标 1、2、5 还是全部；预处理前后二维图在单位相同时共用色标 |
 | 拟合表 | 拆成“初值（输入）”和只读“拟合值”两列 |
 
@@ -64,7 +69,7 @@ trcore/
   globalfit.py  SVD；全局寿命拟合（变量投影，按列解析代入啁啾，可拟合 t₀(λ) 修正）→ DAS，并换算 EAS
   export.py     按 NatureStyle 预设写 CSV（按信号类型推荐预设，ps/ns 换算），生成任务；run_jobs() 调 Origin 出图
   ns_runner.py  在 Origin MCP 的 Python 里执行 plot_batch.batch()
-  project.py    项目文件 .trsproj（JSON，原子写入：源文件路径 + SHA-256、导入选项、Recipe 或模板 + 单数据覆盖、出图任务）
+  project.py    项目文件 .usf / .trsproj（JSON，原子写入：源文件路径 + SHA-256、导入选项、Recipe 或模板 + 单数据覆盖、出图任务）
 trgui/
   session.py    界面背后的状态：项目、当前数据、处理结果缓存、模板 / 仅此数据两种修改范围、钉住的切片、拟合结果、出图任务
   mainwindow.py 顶栏（六个页面、模板标签、覆盖计数）、左栏、中间与右侧面板；文件菜单（新建 / 打开 / 保存项目）
@@ -98,7 +103,7 @@ py -3.14 -m venv .venv
 ```
 
 出图需要 `..\NatureStyle` 与 Origin MCP 的 Python（默认 `C:\Users\prozh\Documents\Codex\MCP\originlab-mcp\.venv\Scripts\python.exe`），
-可用环境变量 `TRSTUDIO_NATURESTYLE`、`TRSTUDIO_ORIGIN_PYTHON` 改路径。
+可用环境变量 `USF_NATURESTYLE`、`USF_ORIGIN_PYTHON` 指定绘图目录和 Origin Python。新变量优先，未设置或为空时仍支持旧变量 `TRSTUDIO_NATURESTYLE`、`TRSTUDIO_ORIGIN_PYTHON` 改路径。
 
 ## 启动界面
 
@@ -106,7 +111,7 @@ py -3.14 -m venv .venv
 .venv\Scripts\python.exe -m trgui
 ```
 
-可直接带参数：一个 `.trsproj` 打开项目，数据文件则放进导入队列。
+命令行可传 .usf 或 .trsproj 打开项目，也可传数据文件加入导入队列。新项目和「另存为」默认用 .usf。旧项目按「保存」仍写回原文件，JSON 格式不变。首次启动自动迁移旧名称下的命名模板和 µJ 选项，保留原设置。未保存项目默认出图目录为“文档/UltraSpecFlow 出图”。
 
 各页要点：
 - **导入**：拖入或选择文件；通量、温度从文件名识别后可在表里改；右侧的格式、信号类型、轴方向、Kerr 逐帧筛选一改，预览立即按新设置重读。默认处理链按类型自动选模板（Kerr-默认 / TA-默认 / TRPL-默认）。

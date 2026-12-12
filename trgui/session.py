@@ -849,7 +849,7 @@ class Session(QObject):
     def figures_out_dir(self) -> Path:
         if self.project.path is not None:
             return self.project.path.parent / f'{self.project.path.stem} 出图'
-        return Path.home() / 'Documents' / 'TR Studio 出图'
+        return Path.home() / 'Documents' / 'UltraSpecFlow 出图'
 
     # ---- project files ----------------------------------------------------------------------------------------
     def new_project(self):

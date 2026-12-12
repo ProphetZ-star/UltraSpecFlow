@@ -8,6 +8,7 @@ from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
                                QProgressBar, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
+from trcore import __version__
 from . import style
 from .session import Session
 from .sidebar import Sidebar
@@ -68,7 +69,7 @@ class MainWindow(QMainWindow):
     def _topbar(self):
         bar = QFrame(); bar.setObjectName('topbar'); bar.setFixedHeight(46)
         lay = QHBoxLayout(bar); lay.setContentsMargins(14, 0, 14, 0); lay.setSpacing(10)
-        name = QLabel('TR Studio'); name.setObjectName('title')
+        name = QLabel('UltraSpecFlow'); name.setObjectName('title')
         lay.addWidget(name)
         self.project_label = label('未命名项目', 'quiet')
         lay.addWidget(self.project_label)
@@ -117,6 +118,25 @@ class MainWindow(QMainWindow):
             redo.setEnabled(bool(self.s._redo))
         self.s.historyChanged.connect(update_history)
         update_history()
+        help_menu = self.menuBar().addMenu('帮助')
+        help_menu.addAction('关于 UltraSpecFlow', self.show_about)
+
+    def about_dialog(self):
+        box = QMessageBox(self)
+        box.setWindowTitle('关于 UltraSpecFlow')
+        box.setTextFormat(Qt.RichText)
+        box.setText(f'<h2>UltraSpecFlow · USF</h2>'
+                    '超快光谱数据处理与分析平台<br>'
+                    'Ultrafast Spectroscopy Data Processing and Analysis Platform'
+                    f'<p>版本 {__version__}　·　项目文件 .usf</p>')
+        box.setStandardButtons(QMessageBox.Ok)
+        box.button(QMessageBox.Ok).setText('确定')
+        return box
+
+    def show_about(self):
+        box = self.about_dialog()
+        box.exec()
+        box.deleteLater()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -180,7 +200,7 @@ class MainWindow(QMainWindow):
             self.badge.setText(f'本数据 {n} 项覆盖'); self.badge.setVisible(n > 0)
         name = self.s.project.path.name if self.s.project.path else '未命名项目'
         self.project_label.setText(name + (' *' if self.s.dirty else ''))
-        self.setWindowTitle(f'TR Studio — {name}{" *" if self.s.dirty else ""}')
+        self.setWindowTitle(f'UltraSpecFlow — {name}{" *" if self.s.dirty else ""}')
 
     def show_message(self, text):
         self.msg.setText(text)
@@ -205,7 +225,7 @@ class MainWindow(QMainWindow):
     def open_project(self):
         if not self._confirm_discard():
             return
-        path, _ = QFileDialog.getOpenFileName(self, '打开项目', '', 'TR Studio 项目 (*.trsproj)')
+        path, _ = QFileDialog.getOpenFileName(self, '打开项目', '', 'UltraSpecFlow 项目 (*.usf *.trsproj)')
         if path:
             self.load_project(path)
 
@@ -227,10 +247,17 @@ class MainWindow(QMainWindow):
         return True
 
     def save_as(self) -> bool:
-        path, _ = QFileDialog.getSaveFileName(self, '保存项目', str(Path.home() / 'Documents' / '未命名.trsproj'),
-                                              'TR Studio 项目 (*.trsproj)')
+        previous = self.s.project.path
+        suggested = previous.with_suffix('.usf') if previous else Path.home() / 'Documents' / '未命名.usf'
+        path, _ = QFileDialog.getSaveFileName(self, '另存为 UltraSpecFlow 项目', str(suggested),
+                                              'UltraSpecFlow 项目 (*.usf)')
         if not path:
             return False
+        if not path.lower().endswith(('.usf', '.trsproj')):
+            path += '.usf'
+            if Path(path).exists() and QMessageBox.question(
+                    self, '确认覆盖', f'{path} 已存在，覆盖此文件吗？') != QMessageBox.Yes:
+                return False
         self.s.save_project(path); self._update_top(); self.show_message(f'已保存 {path}')
         return True
 

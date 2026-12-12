@@ -1,4 +1,4 @@
-"""Run figure jobs with NatureStyle. Executed by the Python of the Origin MCP server, not by TR Studio's own:
+"""Run figure jobs with NatureStyle. Executed by the Python of the Origin MCP server, not by UltraSpecFlow's own:
 
     python ns_runner.py <NatureStyle folder> <jobs.json> <output folder> [workers]
 

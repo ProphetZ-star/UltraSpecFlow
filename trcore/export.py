@@ -1,6 +1,6 @@
 """Results → CSV files in the formats the NatureStyle presets read, plus the figure jobs that draw them.
 
-TR Studio implements no figure styling. It writes each figure's data exactly as the matching preset expects
+UltraSpecFlow implements no figure styling. It writes each figure's data exactly as the matching preset expects
 (the SimData formats), sets axis titles from the dataset's signal, and hands the jobs to NatureStyle's
 plot_batch.batch() in the Python that runs the Origin MCP server. Publication figures need Origin; without it
 the CSV files and jobs.json are still written and can be drawn later.
@@ -308,7 +308,7 @@ def decay_trace(result, ds: Dataset, out_dir, name: str | None = None, irf=None,
         g = np.exp(-(t - result.values['t0']) ** 2 / (2 * sig ** 2))
     g = g / max(np.nanmax(g), 1e-300) * peak
     table, dropped = _finite_rows(np.column_stack([t / f, y, g, result.predicted, result.residuals]))
-    # the preset reads the first three columns and fits again in Origin; Fit and Residual are TR Studio's fit
+    # the preset reads the first three columns and fits again in Origin; Fit and Residual are UltraSpecFlow's fit
     path = _write(Path(out_dir) / f'{name}.csv', [f'Time ({tu})', 'Decay', 'IRF', 'Fit', 'Residual'], table)
     opts = dict(time_unit=tu, ytitle=axis_titles(ds)['signal'], tail_from_peak=3 * result.values.get('fwhm', 0.1) / f)
     return FigureJob('decay_residuals', [path], opts, name, '衰减 + 残差', ds.name), dict(rows_dropped=dropped)
@@ -374,8 +374,8 @@ class Plotting:
 
     @classmethod
     def from_env(cls):
-        return cls(Path(os.environ.get('TRSTUDIO_NATURESTYLE', DEFAULT_NATURESTYLE)),
-                   Path(os.environ.get('TRSTUDIO_ORIGIN_PYTHON', DEFAULT_MCP_PYTHON)))
+        return cls(Path(os.getenv('USF_NATURESTYLE') or os.getenv('TRSTUDIO_NATURESTYLE') or DEFAULT_NATURESTYLE),
+                   Path(os.getenv('USF_ORIGIN_PYTHON') or os.getenv('TRSTUDIO_ORIGIN_PYTHON') or DEFAULT_MCP_PYTHON))
 
     def problems(self) -> list[str]:
         """Why figures cannot be drawn here; empty when NatureStyle and the Origin MCP Python are found."""
