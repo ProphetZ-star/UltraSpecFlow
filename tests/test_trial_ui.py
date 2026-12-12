@@ -38,3 +38,15 @@ def test_interactive_queue_widths(ui):
     app.processEvents()
     p.clear_queue()
     assert [h.sectionSize(i) for i in range(5)] == widths
+
+
+def test_time_split(ui):
+    _, _, e, _ = ui
+    for mode in ('linlog', 'log', 'linear'):
+        e.tscale.setValue(mode)
+        e.redraw()
+        for view in (e.map, e.kin):
+            assert view.split.isVisible() == (mode == 'linlog')
+            assert view.split.value() == 2.
+            assert float(view.scale.inv(view.scale.fwd(15))) == pytest.approx(15)
+        assert ('2 ps' in e.map.axis.labelString()) == (mode == 'linlog')

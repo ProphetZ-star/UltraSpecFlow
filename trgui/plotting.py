@@ -15,7 +15,7 @@ from . import style
 
 pg.setConfigOptions(imageAxisOrder='row-major', antialias=True, background='w', foreground=style.TEXT_2)
 
-SPLIT = 1.0          # linear–log: linear up to 1 ps, then log
+SPLIT = 2.0          # ps, shared with the NatureStyle linlog and supplied TA presets
 DECADE = 2.0         # width of one decade in the linear–log scale, in units of the linear part
 
 
@@ -61,10 +61,21 @@ class TimeAxisItem(pg.AxisItem):
     """An axis whose positions are TimeScale.fwd(t) but whose labels are t."""
 
     def __init__(self, orientation, scale: TimeScale):
-        super().__init__(orientation)
         self.scale_ = scale
+        super().__init__(orientation)
         self.setStyle(tickFont=QFont(style.FONT, 8))
         self.enableAutoSIPrefix(False)
+
+    def labelString(self):
+        base = super().labelString()
+        if self.scale_.mode == 'linlog':
+            return base + f'  ·  ≤ {SPLIT:g} ps 线性，之后对数'
+        return base
+
+    def refresh_scale(self):
+        self.picture = None
+        self.setLabel(self.labelText)
+        self.update()
 
     def tickValues(self, minVal, maxVal, size):
         mode = self.scale_.mode
@@ -89,6 +100,8 @@ class TimeAxisItem(pg.AxisItem):
                     t = m * 10.0 ** d
                     if t_lo - 1e-12 <= t <= t_hi * (1 + 1e-12) and (mode == 'log' or t >= SPLIT):
                         (major if m == 1 else minor).append(float(self.scale_.fwd(t)))
+        if mode == 'linlog' and minVal <= SPLIT <= maxVal:
+            major.append(SPLIT)
         major = sorted(set(round(v, 9) for v in major))
         return [(1.0, major), (0.1, sorted(set(round(v, 9) for v in minor) - set(major)))]
 
@@ -169,6 +182,14 @@ def styled_plot(plot: pg.PlotItem, x_title='', y_title=''):
     return plot
 
 
+def split_marker(plot, angle):
+    line = pg.InfiniteLine(pos=SPLIT, angle=angle, pen=pg.mkPen('#798798', style=Qt.DotLine, width=1.3))
+    line.setZValue(3)
+    plot.addItem(line, ignoreBounds=True)
+    line.hide()
+    return line
+
+
 class MapView(QWidget):
     """2-D map with a cross-hair cursor; click sets the cursor. Overlays: a curve and points (chirp)."""
     clicked = Signal(float, float)       # λ, t
@@ -183,6 +204,7 @@ class MapView(QWidget):
         self.axis = TimeAxisItem('left', self.scale)
         self.plot = styled_plot(self.glw.addPlot(row=0, col=0, axisItems={'left': self.axis}))
         self.plot.setMouseEnabled(x=True, y=True)
+        self.split = split_marker(self.plot, 0)
         self.image = pg.ImageItem()
         self.plot.addItem(self.image)
         self.bar = None
@@ -202,7 +224,8 @@ class MapView(QWidget):
 
     def set_scale(self, mode):
         self.scale.mode = mode
-        self.axis.picture = None; self.axis.update()
+        self.axis.refresh_scale()
+        self.split.setVisible(mode == 'linlog')
 
     def set_data(self, ds, levels=None, title=''):
         """ds: a Dataset (its z is shown as is: pass ds.aligned() for chirp-corrected maps)."""
@@ -269,6 +292,7 @@ class CurvePlot(pg.PlotWidget):
         axis = {'bottom': TimeAxisItem('bottom', self.scale)} if time_axis else {}
         super().__init__(axisItems=axis)
         self.time_axis = time_axis
+        self.split = split_marker(self, 90) if time_axis else None
         styled_plot(self.getPlotItem(), x_title, y_title)
         self.zero = pg.InfiniteLine(angle=0, pen=pg.mkPen('#c9ced6', width=1)); self.addItem(self.zero, ignoreBounds=True)
         self.marker = pg.InfiniteLine(angle=90, pen=pg.mkPen('#1c2430', width=1, style=Qt.DashLine))
@@ -277,7 +301,8 @@ class CurvePlot(pg.PlotWidget):
     def set_scale(self, mode):
         if self.time_axis:
             self.scale.mode = mode
-            ax = self.getPlotItem().getAxis('bottom'); ax.picture = None; ax.update()
+            self.getPlotItem().getAxis('bottom').refresh_scale()
+            self.split.setVisible(mode == 'linlog')
 
     def x(self, t):
         return self.scale.fwd(t) if self.time_axis else np.asarray(t, float)
