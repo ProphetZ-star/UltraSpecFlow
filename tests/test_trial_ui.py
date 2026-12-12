@@ -167,3 +167,17 @@ def test_pin_legend_rebuilt_in_visible_view(ui):
             assert legend.lay.count() == 9
             assert legend.lay.itemAt(8).widget().isVisible()
             assert legend.verticalScrollBar().maximum() > 0
+
+
+def test_linlog_padded_linear_ticks(ui):
+    _, _, e, _ = ui
+    e.kin.set_scale('linlog')
+    e.map.set_scale('linlog')
+    for axis in (e.kin.getPlotItem().getAxis('bottom'), e.map.axis):
+        for size in (250, 400, 700):
+            for lo in (-1, -1.54, -.3):
+                spacing, major = axis.tickValues(lo, float(axis.scale_.fwd(3000)), size)[0]
+                text = axis.tickStrings(major, 1, spacing)
+                assert '-0' not in text and '0' in text
+                if lo <= -1:
+                    assert text == ['-1', '0', '1', '2', '10', '100', '1000']

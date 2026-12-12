@@ -85,7 +85,7 @@ class TimeAxisItem(pg.AxisItem):
         if mode == 'linlog':
             lin_hi = min(maxVal, SPLIT)
             if minVal < lin_hi:
-                major += [v for v in _nice_linear(minVal, lin_hi, 3) if v <= SPLIT + 1e-9]
+                major += [v for v in _nice_linear(minVal, lin_hi, 4) if v <= SPLIT + 1e-9]
             t_lo = max(SPLIT, float(self.scale_.inv(max(minVal, SPLIT))))
             t_hi = float(self.scale_.inv(maxVal))
         else:
@@ -114,6 +114,8 @@ class TimeAxisItem(pg.AxisItem):
         out = []
         for v in values:
             t = float(self.scale_.inv(v))
+            if t == 0:
+                t = 0.0  # numpy ceil can produce a signed zero
             log_part = self.scale_.mode == 'log' or t > SPLIT + 1e-9
             m = int(round(t / 10 ** np.floor(np.log10(t)))) if log_part and t > 0 else 1
             if log_part and m not in shown:
