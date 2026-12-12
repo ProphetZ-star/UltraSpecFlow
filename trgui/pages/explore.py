@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import numpy as np
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QLineEdit, QSplitter, QVBoxLayout, QWidget
 
 from trcore.export import recommended_preset
@@ -28,6 +28,9 @@ class ExplorePage(Page):
         content = QSplitter(Qt.Vertical); content.setChildrenCollapsible(False); content.setHandleWidth(8)
 
         self.map_card = Card('二维图')
+        self.legend_settings = QSettings(QSettings.IniFormat, QSettings.UserScope, 'UltraSpecFlow', 'Explore')
+        self.legend_button = self.map_card.add_head(button('', 'small', self.toggle_legends))
+        self.legend_button.setToolTip('同时收起或展开下方动力学和光谱图例，保留所有钉点')
         self.map_btn = self.map_card.add_head(button('加入出图', 'small', self.add_map))
         self.map = MapView(); self.map.clicked.connect(self.cursor_to)
         self.map.plot.context_actions = self._map_menu
@@ -48,12 +51,26 @@ class ExplorePage(Page):
         self.spec_pins = PinLegend(self.spec)
         self.spec_pins.toggled.connect(lambda v: self.s.edit_pin('t', v))
         self.spec_pins.removed.connect(lambda v: self.s.edit_pin('t', v, remove=True))
+        self.set_legends(self.legend_settings.value('legends', True, type=bool))
         lower.addWidget(self.kin_card); lower.addWidget(self.spec_card)
         content.addWidget(lower)
         content.setSizes([430, 330])
         self.switch = Switch(content, self.empty())
         outer.addWidget(self.switch)
         self._build_panel()
+
+    def set_legends(self, visible):
+        self.legend_button.setText('收起图例' if visible else '展开图例')
+        for legend in (self.kin_pins, self.spec_pins):
+            legend.expanded = visible
+            legend.setVisible(visible)
+            if visible:
+                legend.place()
+
+    def toggle_legends(self):
+        visible = not self.kin_pins.expanded
+        self.set_legends(visible)
+        self.legend_settings.setValue('legends', visible)
 
     def _build_panel(self):
         p = self.panel

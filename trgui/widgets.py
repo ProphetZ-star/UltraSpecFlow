@@ -237,6 +237,7 @@ class PinLegend(QScrollArea):
     def __init__(self, plot):
         super().__init__(plot.viewport())
         self.plot = plot
+        self.expanded = True
         self.setWidgetResizable(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.setStyleSheet('QScrollArea {border:0; background:rgba(255,255,255,220)}')
@@ -274,7 +275,7 @@ class PinLegend(QScrollArea):
         self.lay.invalidate()
         self.lay.activate()
         self.place()
-        self.show()
+        self.setVisible(self.expanded)
 
 
 # ---- step parameter form ---------------------------------------------------------------------------------------

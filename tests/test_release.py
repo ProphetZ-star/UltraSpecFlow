@@ -17,3 +17,51 @@ def test_application_icon():
     assert {16, 32, 48, 256} <= {s.width() for s in icon.availableSizes()}
     for n in (16, 32, 48, 256):
         assert not icon.pixmap(n, n).isNull()
+
+
+def test_legends_persist_without_touching_user_settings(tmp_path, monkeypatch):
+    from PySide6.QtCore import QSettings
+    from trgui.app import make_app
+    from trgui.mainwindow import MainWindow
+    from trgui.pages import explore
+
+    app = make_app()
+    path = str(tmp_path/'explore.ini')
+    class Settings(QSettings):
+        def __init__(self, *_):
+            super().__init__(path, QSettings.IniFormat)
+    monkeypatch.setattr(explore, 'QSettings', Settings)
+    data = tmp_path/'s.csv'
+    data.write_text('Delay (ps),500,550,600\n-1,1,2,3\n0,2,3,4\n1,3,4,5\n10,2,4,8\n')
+    for size, initial in [((1440,900), True), ((1180,720), False)]:
+        w = MainWindow()
+        w.resize(*size)
+        w.s.add_entry(data, 'matrix', {}, '', {})
+        w.s.set_current(0)
+        w.show()
+        w.show_page('explore')
+        app.processEvents()
+        e = w.pages['explore']
+        w.s.entry.pins.clear()
+        for i in range(8):
+            w.s.pin('wl', 510+i)
+            w.s.pin('t', i)
+        app.processEvents()
+        for legend in (e.kin_pins, e.spec_pins):
+            assert legend.isVisible() == initial
+        if initial:
+            e.legend_button.click()
+        e.redraw_curves()
+        app.processEvents()
+        assert e.kin_pins.isHidden() and e.spec_pins.isHidden()
+        assert len(e.map.pin_lines) == 16
+        e.legend_settings.sync()
+        if not initial:
+            e.legend_button.click()
+            app.processEvents()
+            for legend in (e.kin_pins, e.spec_pins):
+                assert legend.isVisible() and legend.verticalScrollBar().maximum() > 0
+        w.s.dirty = False
+        w.close()
+        w.deleteLater()
+        app.processEvents()
