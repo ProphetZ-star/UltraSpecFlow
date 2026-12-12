@@ -72,9 +72,13 @@ class ImportPage(Page):
         self.table.verticalHeader().setDefaultSectionSize(23)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         hh = self.table.horizontalHeader()
-        hh.setSectionResizeMode(0, QHeaderView.Stretch)
-        for c in (1, 2, 3, 4):
-            hh.setSectionResizeMode(c, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(QHeaderView.Interactive)
+        hh.setMinimumSectionSize(44)
+        for i, width in enumerate((190, 160, 104, 78, 70)):
+            hh.resizeSection(i, width)
+        self._file_auto = True
+        hh.sectionResized.connect(self._manual_width)
+        hh.geometriesChanged.connect(self._fit_file_width)
         self.table.itemSelectionChanged.connect(self.preview_selected)
         self.table.itemChanged.connect(self._cell_edited)
         self.table.setMinimumHeight(120)
@@ -203,6 +207,18 @@ class ImportPage(Page):
             self.excitation.setText(f'{[r["exc"] for r in self.rows if r.get("exc")][0]:g}')
         if any(r.get('flu') is not None for r in self.rows) and not self.series.currentData():
             self.series.setCurrentIndex(self.series.findData('fluence'))
+
+    def _manual_width(self, column, old, new):
+        if column == 0 and not getattr(self, '_resizing', False):
+            self._file_auto = False
+
+    def _fit_file_width(self):
+        if self._file_auto:
+            hh = self.table.horizontalHeader()
+            rest = hh.length() - hh.sectionSize(0)
+            self._resizing = True
+            hh.resizeSection(0, max(152, self.table.viewport().width() - rest))
+            self._resizing = False
 
     def fill_table(self):
         self.table.blockSignals(True)
