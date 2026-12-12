@@ -8,14 +8,14 @@ from contextlib import contextmanager
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHeaderView, QLineEdit, QSpinBox, QSplitter,
+from PySide6.QtWidgets import (QCheckBox, QLabel, QComboBox, QFileDialog, QHeaderView, QLineEdit, QSpinBox, QSplitter,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from trcore.export import fit_table
 from trcore.slices import kinetics
 
 from .. import style
-from ..widgets import NumberEdit, mark_input
+from ..widgets import NumberEdit, SourcePicker, mark_input, source_title
 from ..log_text import log_text
 from ..plotting import CurvePlot, spectral_title
 from ..widgets import (Card, Segmented, button, checkbox, field, fit_checkbox, fmt, hbox, hr, label, parse_float, sec)
@@ -93,6 +93,9 @@ class FitPage(Page):
         self.table.itemChanged.connect(self._edited)
         for field in (self.center_wl, self.half):
             field.textChanged.connect(self._window_edited)
+        self.source.picked.connect(lambda v: self.center_wl.setText(_number(v)))
+        self.center_wl.textChanged.connect(self._show_source)
+        self.s.pinsChanged.connect(self._update_source)
         for field in (self.t_lo, self.t_hi, self.base_lo, self.base_hi,
                       self.t0, self.fwhm, self.irf_file):
             field.textChanged.connect(self._edited)
@@ -130,6 +133,11 @@ class FitPage(Page):
     def _build_panel(self):
         p = self.panel
         p.add(sec('曲线'))
+        self.source = SourcePicker()
+        self.source_field = field(source_title(self.source), self.source)
+        p.add(self.source_field)
+        self.source_note = p.add(label('每条曲线单独拟合；几条共用寿命请用「分析 → 全局分析」。', 'quiet', wrap=True))
+        self.source_note.hide()
         self.center_wl = NumberEdit(); self.half = NumberEdit('2')
         self.wl_field = field('中心位置', self.center_wl)
         p.add(hbox(self.wl_field, field('半宽 ±', self.half)))
@@ -300,6 +308,22 @@ class FitPage(Page):
                 self.table.item(i, 1).setText(_number(initial.get(name)))
                 self.table.cellWidget(i, FIX_COL).findChild(QCheckBox).setChecked(name in fixed)
 
+    def _update_source(self):
+        if self.s.entry is None or self._unit is None or self._entry_seen is not self.s.entry:
+            return
+        self.source.set_sources(self.s.fit_sources('wl'), self._unit, self._center_value())
+        self.source_field.findChild(QLabel).setText(source_title(self.source))
+        self.source_note.setVisible(self.source.pins > 1)
+
+    def _center_value(self):
+        try:
+            return parse_float(self.center_wl.text(), True)
+        except ValueError:
+            return None
+
+    def _show_source(self, *_):
+        self.source.show_value(self._center_value())
+
     # ---- refresh / draw ---------------------------------------------------------------------------------------
     def refresh(self):
         if self.s.fit_center is not None:
@@ -317,6 +341,7 @@ class FitPage(Page):
             return
         with self._sync():
             refit = self._load_entry()
+        self._update_source()
         self.draw()
         if refit:
             self.run()
@@ -360,7 +385,8 @@ class FitPage(Page):
                     else:
                         refit = True
             else:
-                wl = self.s.pins_wl[0][0] if self.s.pins_wl else float(np.median(ds.wl))
+                wl = self.s.fit_source('wl')
+                wl = float(np.median(ds.wl)) if wl is None else wl
                 self.center_wl.setText(_number(wl))
                 self.half.setText('2' if ds.wl_unit == 'nm' else '0')
                 if ds.kind == 'TRPL':

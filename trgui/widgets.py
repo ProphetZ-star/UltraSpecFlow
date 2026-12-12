@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import math
 import re
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
                                QLineEdit, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QToolButton, QVBoxLayout,
                                QWidget)
@@ -180,6 +181,60 @@ class NumberEdit(QLineEdit):
     def text(self) -> str:
         shown = super().text()
         return self._exact[1] if self._exact and shown == self._exact[0] else shown
+
+
+def _dot(color, hollow=False) -> QIcon:
+    pix = QPixmap(12, 12); pix.fill(Qt.transparent)
+    p = QPainter(pix); p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(QPen(QColor(color), 1.6)); p.setBrush(Qt.NoBrush if hollow else QColor(color))
+    p.drawEllipse(2, 2, 8, 8); p.end()
+    return QIcon(pix)
+
+
+class SourcePicker(QComboBox):
+    """Which Explore curve a fit page uses: the visible pins (in their chip colours), then the cursor, and
+    「手动输入」 for a typed value. picked(value) is emitted only when the user chooses a curve."""
+    picked = Signal(float)
+
+    def __init__(self):
+        super().__init__()
+        self.pins = 0
+        self.activated.connect(self._activated)
+
+    def set_sources(self, sources, unit, current=None):
+        with QSignalBlocker(self):
+            self.clear()
+            self.pins = 0
+            for value, chip in sources:
+                if chip is None:
+                    self.addItem(_dot(style.TEXT, True), f'{concise(value)} {unit} · 光标', float(value))
+                else:
+                    self.pins += 1
+                    self.addItem(_dot(style.PIN_COLORS[chip % len(style.PIN_COLORS)]),
+                                 f'{concise(value)} {unit} · 钉点 {self.pins}', float(value))
+            self.addItem('手动输入', None)
+        self.show_value(current)
+
+    def show_value(self, value):
+        index = self.count() - 1
+        if value is not None:
+            for i in range(self.count() - 1):
+                v = self.itemData(i)
+                if abs(v - value) <= 1e-9 * max(1., abs(v)):
+                    index = i
+                    break
+        with QSignalBlocker(self):
+            self.setCurrentIndex(index)
+
+    def _activated(self, index):
+        value = self.itemData(index)
+        if value is not None:
+            self.picked.emit(float(value))
+
+
+def source_title(picker: SourcePicker) -> str:
+    n = picker.pins
+    return f'来自探索页 · {n} 条可见钉点' if n else '来自探索页 · 光标（无可见钉点）'
 
 
 def parse_float(text: str, optional=False):

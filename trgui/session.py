@@ -583,6 +583,24 @@ class Session(QObject):
     def _active_pins(self, axis):
         return [(value, pin['hidden']) for pin, value, valid in self.pin_rows(axis) if valid]
 
+    def fit_sources(self, axis):
+        """The curves Explore draws along one axis, for the fit pages: the visible pins in chip order, each with
+        its chip index (for the colour), then the cursor when it is in range and not on a pin. Processed units."""
+        out = [(value, i) for i, (pin, value, valid) in enumerate(self.pin_rows(axis)) if valid and not pin['hidden']]
+        cursor = self.cursor[0 if axis == 'wl' else 1]
+        if cursor is not None and self.entry is not None:
+            ds = self.processed()
+            grid = ds.wl if axis == 'wl' else ds.t
+            if (grid.min()-1e-10 <= cursor <= grid.max()+1e-10
+                    and not any(abs(v-cursor) <= 1e-9*max(1., abs(v)) for v, _ in out)):
+                out.append((float(cursor), None))
+        return out
+
+    def fit_source(self, axis):
+        """What a fit page takes from Explore: the first visible pin, else the cursor (None if neither)."""
+        sources = self.fit_sources(axis)
+        return sources[0][0] if sources else None
+
     @property
     def pins_wl(self):
         return self._active_pins('wl')

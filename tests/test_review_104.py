@@ -8,7 +8,7 @@ import sys
 import numpy as np
 import pytest
 from PySide6.QtCore import QThreadPool, Qt
-from PySide6.QtWidgets import QCheckBox
+from PySide6.QtWidgets import QCheckBox, QLabel
 
 from trcore import export
 from trgui.app import make_app
@@ -146,3 +146,55 @@ def test_remove_a_whole_group(win):
     s.remove_entries([0, 1])
     assert s.entries == [keep] and s.index == 0
     assert [f['entry'] for f in s.project.figures] == [0]
+
+
+def test_fit_pages_offer_explore_curves(win):
+    app, w, wait = win
+    s = w.s
+    ds = s.processed()
+    w.show_page('explore'); wait()
+    explore = w.pages['explore']
+    wl = [float(ds.wl[5]), float(ds.wl[20]), float(ds.wl[30])]
+    s.entry.pins.clear()                                  # Explore places default pins on first view
+    for v in wl:
+        s.pin('wl', v)
+    s.edit_pin('wl', 0)                                   # hide the first pin
+    s.pin('t', float(ds.t[4]))
+    explore.cursor_to(float(ds.wl[10]), float(ds.t[2]))
+    assert s.fit_sources('wl') == [(wl[1], 1), (wl[2], 2), (float(ds.wl[10]), None)]
+    assert s.fit_source('wl') == wl[1] and s.fit_source('t') == float(ds.t[4])
+    # 「去拟合」 carries the cursor; the source list shows it after the visible pins
+    explore.to_fit(); wait()
+    fit = w.pages['fit']
+    assert fit.settings()['center'] == float(ds.wl[10])
+    assert fit.source.count() == 4 and fit.source.currentIndex() == 2 and fit.source.pins == 2
+    assert '2 条可见钉点' in fit.source_field.findChild(QLabel).text()
+    assert fit.source_note.isVisibleTo(fit.panel)
+    fit.source.activated.emit(0)
+    assert fit.settings()['center'] == wl[1] and fit.source.currentIndex() == 0
+    fit.center_wl.setText('600')
+    assert fit.source.currentText() == '手动输入'
+    w.show_page('explore'); wait()
+    explore.to_peaks(); wait()
+    peak = fit.peak
+    assert peak.settings()['delay'] == float(ds.t[2])
+    assert peak.source.pins == 1 and peak.source.currentIndex() == 1
+    peak.source.activated.emit(0)
+    assert peak.settings()['delay'] == float(ds.t[4])
+
+
+def test_fresh_fit_pages_start_from_the_first_visible_pin(win):
+    app, w, wait = win
+    s = w.s
+    s.set_current(1)
+    ds = s.processed()
+    s.entry.pins.clear()
+    s.pin('wl', float(ds.wl[3])); s.edit_pin('wl', 0)    # hidden: skipped (the old code took it)
+    s.pin('wl', float(ds.wl[25]))
+    s.pin('t', float(ds.t[5]))
+    s.cursor = (float(ds.wl[12]), float(ds.t[1]))
+    fit = w.pages['fit']
+    w.show_page('fit'); wait()
+    assert fit.settings()['center'] == float(ds.wl[25]) and fit.source.currentIndex() == 0
+    fit.mode.setValue('peaks'); fit.refresh(); wait()
+    assert fit.peak.settings()['delay'] == float(ds.t[5]) and fit.peak.source.currentIndex() == 0

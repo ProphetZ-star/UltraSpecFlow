@@ -1,11 +1,11 @@
 """One delay slice, fitted in the current spectral unit."""
 from PySide6.QtCore import Qt, QSignalBlocker
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHeaderView, QLineEdit, QSpinBox, QSplitter,
+from PySide6.QtWidgets import (QCheckBox, QLabel, QComboBox, QFileDialog, QHeaderView, QLineEdit, QSpinBox, QSplitter,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 from ..widgets import Card, button, checkbox, label, sec, field, fmt, hbox, hr, parse_float
 from ..plotting import spectral_title, CurvePlot
 from .. import style
-from ..widgets import NumberEdit, mark_input
+from ..widgets import NumberEdit, SourcePicker, mark_input, source_title
 from .base import Page
 
 # Same column order as the kinetics table: inputs, results, then 固定 last.
@@ -52,6 +52,11 @@ class PeakPage(Page):
         outer.addWidget(content)
         p = self.panel
         p.add(sec('光谱切片'))
+        self.source = SourcePicker()
+        self.source_field = field(source_title(self.source), self.source)
+        p.add(self.source_field)
+        self.source_note = p.add(label('每条光谱单独拟合，拟合用原始信号，不受探索页归一化影响。', 'quiet', wrap=True))
+        self.source_note.hide()
         self.delay, self.width = NumberEdit(), NumberEdit('5')
         p.add(hbox(field('延时 (ps)', self.delay), field('半宽 (± %)', self.width)))
         self.lo, self.hi = NumberEdit(), NumberEdit()
@@ -87,6 +92,9 @@ class PeakPage(Page):
         self.table.itemChanged.connect(self.edited)
         for field_ in (self.delay, self.width, self.lo, self.hi):
             field_.textChanged.connect(self.edited)
+        self.source.picked.connect(lambda v: self.delay.setText(str(v)))
+        self.delay.textChanged.connect(self._show_source)
+        self.s.pinsChanged.connect(self._update_source)
         self.loading = False
 
     def rebuild(self, *_, initial=None, fixed=()):
@@ -149,6 +157,7 @@ class PeakPage(Page):
             return
         ds = self.data()
         if self.entry is e and self.unit == ds.wl_unit:
+            self._update_source()
             if self.result is not None and not self.current():
                 self.edited()
             elif self.result is None:
@@ -161,7 +170,7 @@ class PeakPage(Page):
         changed = saved and saved.get('wl_unit') != self.unit
         if changed:
             saved = {}
-        delay = self.s.cursor[1]
+        delay = self.s.fit_source('t')          # first visible delay pin in Explore, else the cursor
         if delay is None or not ds.t.min() <= delay <= ds.t.max():
             delay = float(ds.t[len(ds.t)//2])
         self.delay.setText(str(saved.get('delay', delay)))
@@ -174,12 +183,29 @@ class PeakPage(Page):
             box.setCurrentIndex(box.findData(saved.get(key, default)))
         self.skip_svd.setChecked(bool(saved.get('skip_svd', True)))
         self.loading = False
+        self._update_source()
         self.rebuild(initial=saved.get('initial', {}), fixed=saved.get('fixed', []))
         if changed:
             self.warn.show()
             self.warn.setText('光谱单位已改变，请使用新单位重新选区和拟合')
         elif saved:
             self.run()
+
+    def _update_source(self):
+        if self.entry is None or self.entry is not self.s.entry:
+            return
+        self.source.set_sources(self.s.fit_sources('t'), self.data().t_unit, self._delay_value())
+        self.source_field.findChild(QLabel).setText(source_title(self.source))
+        self.source_note.setVisible(self.source.pins > 1)
+
+    def _delay_value(self):
+        try:
+            return parse_float(self.delay.text(), True)
+        except ValueError:
+            return None
+
+    def _show_source(self, *_):
+        self.source.show_value(self._delay_value())
 
     def settings(self):
         initial, fixed = {}, []
