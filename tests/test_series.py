@@ -137,7 +137,14 @@ def test_gui_metadata_series_roundtrip(tmp_path):
         g.run()
         wait()
         assert s.entries[0].analysis['peaks'] == original
+        import pyqtgraph as pg
         assert [x for x,y in g.points] == [80,300]
+        assert g.uncertainty.currentData() == 'stderr'
+        assert len(g.errors) == 2 and all(e is not None for e in g.errors)
+        assert any(isinstance(i, pg.ErrorBarItem) for i in g.plot.getPlotItem().items)
+        g.uncertainty.setCurrentIndex(2)
+        assert not any(isinstance(i, pg.ErrorBarItem) for i in g.plot.getPlotItem().items)
+        g.uncertainty.setCurrentIndex(0)
         assert [y for x,y in g.points] == pytest.approx([504,515])
         job = series_trend(g.points, tmp_path, 'temperature', 'center1', 'nm')
         assert job.options['xtitle'] == 'Temperature (K)'
@@ -145,6 +152,8 @@ def test_gui_metadata_series_roundtrip(tmp_path):
         with (tmp_path/'result.csv').open(encoding='utf-8-sig') as file:
             header, first, last = csv.reader(file)
         assert 'center1_SE' in header and float(first[1]) == 80
+        assert 'center1_round_SE' in header and first[header.index('_SE 类型')] == '局部标准误'
+        assert float(first[header.index('center1_SE')]) == pytest.approx(g.errors[0])
         s.save_project(tmp_path/'test.trsproj')
         s.open_project(tmp_path/'test.trsproj')
         wait()
@@ -277,3 +286,30 @@ def test_candidate_review_never_guesses_or_overwrites():
 def test_origin_parameter_labels(name, title):
     from trcore.export import _trend_label
     assert _trend_label(name) == title
+
+
+def test_error_export_with_missing_duplicate_and_negative_signal(tmp_path):
+    points = [(1,-2), (1,3), (2,1)]
+    for kind, title in [('stderr','Y_local_SE'), ('round_se','Y_round_SE')]:
+        job = series_trend(points, tmp_path, 'power', 'A1', 'mOD',
+                           errors=[.4,None,.8], error_kind=kind)
+        assert job.files[0].read_text().splitlines()[0] == 'X,Y,' + title
+        table = np.loadtxt(job.files[0], delimiter=',', skiprows=1)
+        np.testing.assert_array_equal(table[:,:2], points)
+        np.testing.assert_allclose(table[:,2], [.4, np.nan, .8])
+    for errors in (None, [None]*3):
+        job = series_trend(points, tmp_path, 'power', 'A1', 'mOD', errors=errors)
+        assert job.files[0].read_text().splitlines()[0] == 'X,Y'
+    for errors in ([1], [1,2,-1], [1,float('inf'),2]):
+        with pytest.raises(ValueError):
+            series_trend(points, tmp_path, 'power', 'A1', 'mOD', errors=errors)
+
+
+def test_errors_never_mix_local_and_between_rounds():
+    from trgui.pages.series import standard_error
+    row = dict(stderr={'tau1':.1, 'tau2':float('nan')}, round_se={'tau1':.2, 'tau2':.3})
+    assert standard_error(row, 'tau1', 'stderr') == .1
+    assert standard_error(row, 'tau1', 'round_se') == .2
+    assert standard_error(row, 'tau2', 'stderr') is None
+    assert standard_error(row, 'tau2', 'round_se') == .3
+    assert standard_error(row, 'fixed', 'stderr') is None

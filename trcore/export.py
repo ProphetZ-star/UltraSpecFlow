@@ -6,7 +6,7 @@ plot_batch.batch() in the Python that runs the Origin MCP server. Publication fi
 the CSV files and jobs.json are still written and can be drawn later.
 
 Two kinds of output. Figure tables are what a NatureStyle preset can read: its read_csv parses every cell as a
-number, so they hold no empty or NaN cells. Columns that are NaN everywhere are left out; in a map, a delay row
+number. A missing series standard error is marked nan and excluded only from error bars. Columns that are NaN everywhere are left out; in a map, a delay row
 with a few isolated gaps (≤ 5 % of its columns) has them filled from the neighbouring wavelengths for the
 drawing, and a row with more is left out. Every writer returns what it filled or dropped, and the interface shows
 it. Data tables (full_map, fit_data) keep every point, with empty cells where there is no value: they are the
@@ -431,7 +431,7 @@ def _trend_label(metric):
     return single.get(metric, metric)
 
 
-def series_trend(points, folder, axis, metric, yunit):
+def series_trend(points, folder, axis, metric, yunit, *, errors=None, error_kind='stderr'):
     """Write all replicates, with no interpolation or logarithmic transform."""
     from .series import AXES
     titles = dict(temperature='Temperature', power='Power', excitation='Excitation wavelength',
@@ -444,6 +444,17 @@ def series_trend(points, folder, axis, metric, yunit):
     ytitle = origin_title(_trend_label(metric), yunit.replace('counts s⁻¹', r'counts s\+(-1)'))
     path = Path(folder) / 'trend.csv'
     path.parent.mkdir(parents=True, exist_ok=True)
-    np.savetxt(path, points, delimiter=',', header='X,Y', comments='', fmt='%.15g')
+    header = 'X,Y'
+    if errors is not None:
+        labels = {'stderr':'Y_local_SE', 'round_se':'Y_round_SE'}
+        if error_kind not in labels or len(errors) != len(points):
+            raise ValueError('误差类型或数据点数不匹配')
+        se = np.asarray(errors, dtype=float)
+        if se.ndim != 1 or np.any(se < 0) or np.any(np.isinf(se)):
+            raise ValueError('标准误应为有限非负数或缺失')
+        if np.any(np.isfinite(se)):
+            header += ',' + labels[error_kind]
+            points = np.column_stack((points, se))
+    np.savetxt(path, points, delimiter=',', header=header, comments='', fmt='%.15g')
     return FigureJob('series_trend', [path], dict(xtitle=xtitle, ytitle=ytitle),
                      'Series_' + metric, '系列趋势', axis)

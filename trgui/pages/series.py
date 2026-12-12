@@ -41,6 +41,13 @@ def unit_of(name, row):
     return ''
 
 
+def standard_error(record, key, kind):
+    value = (record.get(kind) or {}).get(key)
+    if value is not None and math.isfinite(value) and value >= 0:
+        return value
+    return None
+
+
 class SeriesPage(Page):
     def __init__(self, session, window):
         super().__init__(session, window)
@@ -89,6 +96,12 @@ class SeriesPage(Page):
         p.add(label('保留每份数据的处理链和单独拟合。重新运行会更新本组同类型的批量结果。', 'quiet', wrap=True))
         p.add(hr())
         p.add(field('显示指标', self.metric))
+        self.uncertainty = combo()
+        self.uncertainty.addItem('局部标准误', 'stderr')
+        self.uncertainty.addItem('轮间标准误', 'round_se')
+        self.uncertainty.addItem('不显示', '')
+        p.add(field('误差棒 (±1 SE)', self.uncertainty))
+        self.uncertainty.currentIndexChanged.connect(self.draw)
         p.end()
         self.csv_btn = button('导出汇总 CSV…', '', self.save)
         self.origin_btn = button('Origin 绘制趋势…', '', self.origin)
@@ -136,6 +149,10 @@ class SeriesPage(Page):
         self.head.setText(title)
         self.group.setToolTip(title)
         self.kind = self.mode.currentData()
+        with QSignalBlocker(self.uncertainty):
+            self.uncertainty.model().item(1).setEnabled(self.kind == 'fit')
+            if self.kind == 'peaks' and self.uncertainty.currentData() == 'round_se':
+                self.uncertainty.setCurrentIndex(0)
         with QSignalBlocker(self.source):
             old = self.source.currentText()
             self.source.clear()
@@ -258,8 +275,10 @@ class SeriesPage(Page):
         graph.setLabel('left', self.metric.currentText())
         self.origin_btn.setEnabled(False)
         self.csv_btn.setEnabled(bool(self.items))
-        self.points = []
+        self.points, self.errors = [], []
         metric = self.metric.currentData()
+        self.uncertainty.setEnabled(bool(metric and metric != 'overlay'))
+        error_kind = self.uncertainty.currentData()
         if not self.items:
             self.note.setText('请编辑元数据并指定系列，或在右侧选择有记录的变量。')
             return
@@ -290,14 +309,25 @@ class SeriesPage(Page):
                 if not numeric:
                     x = categories.setdefault(display(x), len(categories)+1)
                 self.points.append((x, y))
+                self.errors.append(standard_error(r, metric, error_kind))
             if categories:
                 graph.getAxis('bottom').setTicks([[(v,k) for k,v in categories.items()]])
+            bars = [(x,y,se) for (x,y),se in zip(self.points,self.errors) if se is not None]
+            if bars:
+                xs, ys, err = np.asarray(bars, dtype=float).T
+                # Axis units, with a cap narrow enough for closely spaced measurements.
+                gaps = np.diff(np.unique([x for x,_ in self.points]))
+                beam = min(float(np.min(gaps)) * .2, float(np.ptp(xs)) * .025) if len(gaps) > 0 and np.ptp(xs) else 0
+                self.plot.addItem(pg.ErrorBarItem(x=xs, y=ys, top=err, bottom=err, beam=beam,
+                                                   pen=pg.mkPen('#2368bf', width=1.3)))
             if self.points:
                 x, y = zip(*self.points)
                 self.plot.plot(list(x), list(y), pen=None, symbol='o', symbolSize=9, symbolBrush='#2368bf', symbolPen='w')
             self.origin_btn.setEnabled(numeric and len(self.points) >= 2)
             different = len({self.s.recipe(self.s.entries[i]).to_json() for i, _ in self.items}) > 1
-            self.note.setText(('处理链不同，请核对。' if different else '') +
+            error_note = (f'{self.uncertainty.currentText()} {len(bars)}/{len(self.points)} 点，缺失时只画点。'
+                          if error_kind else '未显示误差棒。')
+            self.note.setText(('处理链不同，请核对。' if different else '') + error_note +
                               f'{len(self.points)} / {len(self.items)} 个有效结果。重复测量各自保留，失败和过期结果不参与绘图。'
                               + ('' if numeric else '分类变量可导出 CSV。'))
         graph.vb.autoRange()
@@ -324,11 +354,16 @@ class SeriesPage(Page):
         self.ensure_current()
         with open(path, 'w', newline='', encoding='utf-8-sig') as f:
             writer = csv.writer(f)
-            writer.writerow(self.headers + [k + '_SE' for k in self.names] + [field_label(k) for k in FIELDS]
+            writer.writerow(self.headers + [k + '_SE' for k in self.names]
+                            + [k + '_round_SE' for k in self.names] + ['_SE 类型', '_round_SE 类型', '当前误差棒']
+                            + [field_label(k) for k in FIELDS]
                             + ['源文件', '加权', '拟合设置'])
             for (i, _), row, r in zip(self.items, self.values, self.records):
                 e = self.s.entries[i]
-                writer.writerow(row + [(r.get('stderr') or {}).get(k) for k in self.names]
+                writer.writerow(row + [standard_error(r, k, 'stderr') for k in self.names]
+                                + [standard_error(r, k, 'round_se') for k in self.names]
+                                + ['局部标准误', '轮间标准误', self.uncertainty.currentText()
+                                   if self.uncertainty.isEnabled() else '不适用']
                                 + [e.meta.get(k) for k in FIELDS] + [e.source, r.get('weighted'),
                                    json.dumps(r.get('settings'), ensure_ascii=False)])
 
@@ -340,7 +375,9 @@ class SeriesPage(Page):
         metric = self.metric.currentData()
         try:
             self.ensure_current()
-            job = self.s.series_trend(self.points, out, self.variable, metric, self.units[metric])
+            error_kind = self.uncertainty.currentData()
+            job = self.s.series_trend(self.points, out, self.variable, metric, self.units[metric],
+                                      errors=self.errors if error_kind else None, error_kind=error_kind)
             self.write_csv(out/'series.csv')
         except (ValueError, OSError) as exc:
             self.note.setText(str(exc))
