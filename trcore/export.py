@@ -69,6 +69,7 @@ RECOMMENDED = {
     ('spectra', 'TA'): 'spectra_lines', ('spectra', 'TRPL'): 'spectra_lines',
     ('kinetics', 'TA'): 'linlog_kinetics', ('kinetics', 'TRPL'): 'linlog_kinetics',
     ('fit', 'TA'): 'kinetics_fit', ('fit', 'TRPL'): 'decay_residuals',
+    ('peaks', 'TA'): 'spectral_peak_fit', ('peaks', 'TRPL'): 'spectral_peak_fit',
     ('components', 'TA'): 'component_spectra', ('components', 'TRPL'): 'component_spectra',
     ('series', 'TA'): 'power_law', ('series', 'TRPL'): 'power_law',
 }
@@ -323,6 +324,33 @@ def describe_stats(stats: dict) -> str:
     if stats.get('points_filled'):
         parts.append(f'补齐 {stats["points_filled"]} 个孤立缺失点（仅用于绘图）')
     return '；'.join(parts)
+
+
+def peak_table(result, ds, path):
+    with open(path, 'w', newline='', encoding='utf-8-sig') as file:
+        w = csv.writer(file)
+        w.writerow(['parameter', 'value', 'unit', 'stderr', 'fixed', 'reduced_chi2' if result.weighted
+                    else 'residual_variance', 'actual_delay_ps', 'delay_rows', 'warnings'])
+        for key, value in result.values.items():
+            unit = ds.wl_unit if key.startswith(('center','fwhm')) else ds.signal.unit
+            if key.startswith('area'):
+                unit += ' ' + ds.wl_unit
+            elif key == 'slope':
+                unit += '/' + ds.wl_unit
+            w.writerow([key, value, unit, result.errors.get(key, ''), key in result.fixed,
+                        result.chi, result.delay, result.rows, '；'.join(result.warnings)])
+
+
+def peak_job(result, ds, folder, name):
+    titles = axis_titles(ds)
+    x_title = titles['wl'] if ds.wl_unit in ('nm', 'eV') else f'Spectral axis ({ds.wl_unit})'
+    header = [x_title, 'Observed', 'Fit', 'Residual', 'Baseline']
+    columns = [result.x, result.y, result.total, result.y-result.total, result.base]
+    for i, component in enumerate(result.components, 1):
+        header.append(f'Peak{i}')
+        columns.append(component)
+    path = _write_sparse(Path(folder) / f'{name}.csv', header, np.column_stack(columns), precision=17)
+    return FigureJob('spectral_peak_fit', [path], dict(ytitle=titles['signal'].replace('PL intensity (', 'PL (')), name, '光谱峰拟合', ds.name)
 
 
 def fit_table(result, path) -> Path:

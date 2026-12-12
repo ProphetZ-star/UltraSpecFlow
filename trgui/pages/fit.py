@@ -19,6 +19,8 @@ from ..log_text import log_text
 from ..plotting import CurvePlot
 from ..widgets import (Card, Segmented, button, checkbox, field, fmt, hbox, hr, label, parse_float, sec)
 from .base import Page, Switch
+from .peaks import PeakPage
+from PySide6.QtWidgets import QStackedWidget
 
 FIX_COL = 5
 OFFSET_CHOICES = [('pre_t0', '零点前平均（固定）'), ('free', '拟合'), ('none', '无')]
@@ -70,9 +72,20 @@ class FitPage(Page):
         content.addWidget(self.table_card)
         content.setSizes([470, 290])
         self.switch = Switch(content, self.empty())
-        outer.addWidget(self.switch)
+        self.mode = Segmented([('kinetics', '动力学'), ('peaks', '光谱峰拟合')], 'kinetics')
+        outer.addWidget(hbox(self.mode, None))
+        self.peak = PeakPage(session, window)
+        self.views = QStackedWidget()
+        self.views.addWidget(self.switch)
+        self.views.addWidget(self.peak.center)
+        outer.addWidget(self.views)
         with self._sync():
             self._build_panel()
+        dynamics_panel = self.panel
+        self.panel = QStackedWidget()
+        self.panel.addWidget(dynamics_panel)
+        self.panel.addWidget(self.peak.panel)
+        self.mode.changed.connect(lambda *_: self.refresh())
         self.table.itemChanged.connect(self._edited)
         for field in (self.center_wl, self.half):
             field.textChanged.connect(self._window_edited)
@@ -284,6 +297,15 @@ class FitPage(Page):
 
     # ---- refresh / draw ---------------------------------------------------------------------------------------
     def refresh(self):
+        if self.s.fit_center is not None:
+            self.mode.setValue('kinetics')
+        peaks = self.mode.value() == 'peaks'
+        self.views.setCurrentIndex(int(peaks))
+        self.panel.setCurrentIndex(int(peaks))
+        self.panel.setEnabled(self.s.entry is not None)
+        if peaks:
+            self.peak.refresh()
+            return
         has = self.s.entry is not None
         self.switch.show_content(has); self.panel.setEnabled(has)
         if not has:
