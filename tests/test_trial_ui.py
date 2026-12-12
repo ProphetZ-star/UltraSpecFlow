@@ -181,3 +181,25 @@ def test_linlog_padded_linear_ticks(ui):
                 assert '-0' not in text and '0' in text
                 if lo <= -1:
                     assert text == ['-1', '0', '1', '2', '10', '100', '1000']
+
+
+def test_figure_buttons_count_only_exportable_curves(ui):
+    app, w, e, _ = ui
+    w.s.entry.pins.clear()
+    for v in (510, 520, 530, 900):
+        w.s.pin('wl', v)
+    for v in (1, 2):
+        w.s.pin('t', v)
+    app.processEvents()
+    assert '二维图' in e.map_btn.text()
+    assert '3 条动力学' in e.kin_btn.text() and '2 条光谱' in e.spec_btn.text()
+    w.s.edit_pin('wl', 0)
+    w.s.edit_pin('t', 0)
+    w.s.edit_pin('t', 1)
+    app.processEvents()
+    assert '2 条动力学' in e.kin_btn.text()
+    assert '1 条光谱' in e.spec_btn.text() and '光标' in e.spec_btn.toolTip()
+    e.add_kinetics()
+    e.add_spectra()
+    assert w.s.project.figures[-2]['params']['wavelengths'] == [520, 530]
+    assert w.s.project.figures[-1]['params']['delays'] == [w.s.cursor[1]]
