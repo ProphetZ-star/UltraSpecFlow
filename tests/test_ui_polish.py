@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QPointF, Qt, QThreadPool
+from PySide6.QtCore import QPoint, QPointF, Qt, QThreadPool
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLineEdit
 
@@ -71,6 +71,38 @@ def test_panes_and_pending(workspace):
     flush()
     assert w.s.step_values(pre.step)['t_max'] == -0.3
     assert pre.apply_btn.text() == '应用'
+
+
+def test_explore_titles_and_input_alignment(workspace):
+    w, flush = workspace
+    w.columns.moveSplitter(w.columns.width() - 264 - w.columns.handleWidth(), 2)
+
+    def edges(editor):
+        left = editor.mapTo(w.panels, QPoint()).x()
+        return left, left + editor.width()
+
+    w.show_page('explore')
+    flush()
+    page = w.pages['explore']
+    page.dwl.setText('3')
+    page.dt.setText('10')
+    page.redraw_curves()
+    assert '3 nm' in page.kin_card.title.toolTip() and '10%' in page.spec_card.title.toolTip()
+    for unit in ('nm', 'eV'):
+        if unit == 'eV':
+            w.s.add_step('to_energy')
+        flush()
+        assert unit in page.wl_label.text()
+        assert edges(page.cur_wl) == edges(page.cur_t)
+        assert page.kin_card.title.text() == '动力学'
+        assert page.spec_card.title.text() == '光谱'
+
+    for name in ('fit', 'ana'):
+        w.show_page(name)
+        flush()
+        panel = w.pages[name]
+        assert edges(panel.fwhm) == edges(panel.t0)
+        assert edges(panel.fit_fwhm) == edges(panel.fit_t0)
 
 
 def test_map_and_peak_jump(workspace):

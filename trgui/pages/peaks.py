@@ -21,7 +21,7 @@ class PeakPage(Page):
         outer.setContentsMargins(0, 0, 0, 0)
         content = QSplitter(Qt.Vertical); content.setChildrenCollapsible(False); content.setHandleWidth(8)
         self.card = Card('光谱峰拟合')
-        self.add = self.card.add_head(button('加入出图', 'small', self.add_figure))
+        self.add = self.card.add_head(button('加入出图', 'small', self.add_figure, tip='光谱峰拟合'))
         self.curve, self.resid = CurvePlot(False), CurvePlot(False)
         self.resid.setXLink(self.curve)
         self.resid.setMinimumHeight(98)

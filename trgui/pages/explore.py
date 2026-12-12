@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 from PySide6.QtCore import QSettings, Qt
-from PySide6.QtWidgets import QLineEdit, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QLineEdit, QSplitter, QVBoxLayout, QWidget
 
 from trcore.export import recommended_preset
 from trcore.model import nearest
@@ -77,9 +77,19 @@ class ExplorePage(Page):
         p = self.panel
         p.add(sec('光标'))
         self.cur_wl, self.cur_t = QLineEdit(), QLineEdit()
-        self.wl_label, self.t_label = label('λ'), label('t')
-        p.add(hbox(self.wl_label, self.cur_wl))
-        p.add(hbox(self.t_label, self.cur_t))
+        self.wl_label, self.t_label = label('光谱轴'), label('延时')
+        # Both inputs follow the wider label, including when switching to eV.
+        cursor = QWidget()
+        grid = QGridLayout(cursor)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(p.body.spacing())
+        grid.setColumnStretch(1, 1)
+        for row, (title, editor) in enumerate(((self.wl_label, self.cur_wl), (self.t_label, self.cur_t))):
+            title.setBuddy(editor)
+            grid.addWidget(title, row, 0)
+            grid.addWidget(editor, row, 1)
+        p.add(cursor)
         self.cur_error = p.add(label('', 'bad', wrap=True))
         self.cur_error.hide()
         self.cur_wl.editingFinished.connect(lambda: self._typed(0))
@@ -150,7 +160,6 @@ class ExplorePage(Page):
         self.dwl_field.findChild(type(label(''))).setText(f'{self.axis_name}（± {u}）')
         self.ev_note.setText('光谱轴单位由处理链决定。要用 eV：在预处理“网格与单位”加“波长 → 能量”'
                              '，切片宽度随之按 eV 输入；该步默认不乘 λ²/hc。')
-        self.map_btn.setText('加入出图 · 二维图')
         self.map_btn.setToolTip('二维图 · ' + ('顺序色标' if self.ds.kind == 'TRPL' else '发散色标'))
         self.redraw()
 
@@ -250,16 +259,13 @@ class ExplorePage(Page):
         self.kin.getPlotItem().getAxis('left').setLabel(ylab); self.spec.getPlotItem().getAxis('left').setLabel(ylab)
         self.kin.getPlotItem().getAxis('bottom').setLabel(f'延时 ({self.ds.t_unit})')
         self.spec.getPlotItem().getAxis('bottom').setLabel(spectral_title(unit))
-        self.kin_card.setTitle(f'动力学 ±{fmt(dwl)} {unit}')
-        self.spec_card.setTitle(f'光谱 ±{fmt(dt * 100)}%')
         self.kin_card.title.setToolTip(f'动力学 · {self.axis_name}切片半宽 {fmt(dwl)} {unit}')
         self.spec_card.title.setToolTip(f'光谱 · 延时切片半宽 {fmt(dt * 100)}%')
         for btn, axis, name, what in ((self.kin_btn, 'wl', '动力学', 'kinetics'),
                                       (self.spec_btn, 't', '光谱', 'spectra')):
             values, cursor = self._export_values(axis)
-            btn.setText(f'出图＋{len(values)} 条{name}')
             source = '当前光标' if cursor else '可见钉点'
-            btn.setToolTip(f'加入出图 · {source} · {preset_title(recommended_preset(what, self.ds.kind))}')
+            btn.setToolTip(f'{len(values)} 条{name} · {source} · {preset_title(recommended_preset(what, self.ds.kind))}')
         if problems:
             self.s.message.emit('归一化：' + problems[0])
         self._cursor_ui()

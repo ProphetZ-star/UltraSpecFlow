@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QFrame, QMenu, QToolButton, QTreeWidget, QTreeWid
 from trcore.steps import STAGES, STAGE_TITLES, STEPS, STEP_ORDER
 
 from . import style
-from .widgets import Segmented, label, sec
+from .widgets import Segmented, label
 
 from .session import AXES, display, group_entries
 
@@ -69,6 +69,32 @@ def step_detail(step: str, p: dict, wl_unit: str = 'nm') -> str:
     return ''
 
 
+def _section(split, title, action=None):
+    pane = QWidget()
+    layout = QVBoxLayout(pane)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(0)
+    header = QFrame()
+    header.setObjectName('sidebarHeader')
+    row = QHBoxLayout(header)
+    row.setContentsMargins(12, 4, 8, 4)
+    row.setSpacing(8)
+    mark = QFrame()
+    mark.setObjectName('sidebarMark')
+    mark.setFixedSize(3, 16)
+    row.addWidget(mark)
+    row.addWidget(label(title, 'sidebarTitle'), 1)
+    if action is not None:
+        row.addWidget(action)
+    layout.addWidget(header)
+    body = QVBoxLayout()
+    body.setContentsMargins(12, 8, 8, 6)
+    body.setSpacing(6)
+    layout.addLayout(body, 1)
+    split.addWidget(pane)
+    return body
+
+
 class Sidebar(QFrame):
     stepClicked = Signal(str)
 
@@ -81,29 +107,27 @@ class Sidebar(QFrame):
         split = QSplitter(Qt.Vertical); split.setChildrenCollapsible(False)
         lay.addWidget(split)
 
-        top = QWidget(); tl = QVBoxLayout(top); tl.setContentsMargins(12, 10, 8, 4); tl.setSpacing(4)
-        tl.addWidget(sec('数据'))
+        data_body = _section(split, '数据')
+        self.empty_data = label('请在“导入”页添加数据', 'sidebarHint', wrap=True)
+        data_body.addWidget(self.empty_data)
         self.data = QTreeWidget(); self.data.setHeaderHidden(True); self.data.setIndentation(10)
         self.data.itemClicked.connect(self._pick_data)
         self.data.setContextMenuPolicy(Qt.CustomContextMenu)
         self.data.customContextMenuRequested.connect(self._data_menu)
-        tl.addWidget(self.data)
-        split.addWidget(top)
+        data_body.addWidget(self.data, 1)
 
-        bottom = QWidget(); bl = QVBoxLayout(bottom); bl.setContentsMargins(12, 8, 8, 8); bl.setSpacing(6)
-        head = QHBoxLayout(); head.setSpacing(4)
-        head.addWidget(sec('处理链')); head.addStretch(1)
-        self.add_btn = QToolButton(); self.add_btn.setText('＋ 添加步骤'); self.add_btn.setPopupMode(QToolButton.InstantPopup)
-        self.add_btn.setStyleSheet(f'QToolButton {{ color: {style.ACCENT}; padding-right: 16px; }}')
+        self.add_btn = QToolButton()
+        self.add_btn.setText('＋ 添加步骤')
+        self.add_btn.setPopupMode(QToolButton.InstantPopup)
+        self.add_btn.setCursor(Qt.PointingHandCursor)
         self.add_menu = QMenu(self); self.add_btn.setMenu(self.add_menu)
         self.add_menu.aboutToShow.connect(self._fill_add_menu)
-        head.addWidget(self.add_btn)
-        bl.addLayout(head)
+        chain_body = _section(split, '处理链', self.add_btn)
         self.scope = Segmented([('template', '改模板'), ('one', '仅此数据')], 'template')
         self.scope.changed.connect(self.s.set_scope)
-        bl.addWidget(self.scope)
-        self.scope_note = label('', 'quiet', wrap=True)
-        bl.addWidget(self.scope_note)
+        chain_body.addWidget(self.scope)
+        self.scope_note = label('', 'sidebarHint', wrap=True)
+        chain_body.addWidget(self.scope_note)
         self.tree = QTreeWidget(); self.tree.setHeaderHidden(True); self.tree.setColumnCount(2)
         self.tree.setIndentation(8); self.tree.setRootIsDecorated(False)
         self.tree.header().setStretchLastSection(False)
@@ -113,8 +137,7 @@ class Sidebar(QFrame):
         self.tree.itemClicked.connect(self._clicked)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._step_menu)
-        bl.addWidget(self.tree, 1)
-        split.addWidget(bottom)
+        chain_body.addWidget(self.tree, 1)
         split.setSizes([210, 520])
 
         self._filling = False
@@ -147,9 +170,7 @@ class Sidebar(QFrame):
                 if i == self.s.index:
                     self.data.setCurrentItem(it)
         self.data.expandAll()
-        if not self.s.entries:
-            it = QTreeWidgetItem(['（还没有数据：在“导入”页添加）']); it.setFlags(Qt.NoItemFlags)
-            self.data.addTopLevelItem(it)
+        self.empty_data.setVisible(not self.s.entries)
 
     def _pick_data(self, item):
         i = item.data(0, Qt.UserRole)
@@ -188,7 +209,7 @@ class Sidebar(QFrame):
         follows = bool(e and e.template)
         self.scope.setVisible(follows)
         if e is None:
-            self.scope_note.setText('')
+            self.scope_note.setText('选择数据后可编辑处理步骤')
             self._filling = False
             return
         if follows:
@@ -230,8 +251,11 @@ class Sidebar(QFrame):
                     it.setForeground(0, QBrush(QColor(style.TEXT_3)))
                 self.tree.addTopLevelItem(it)
         if not steps:
-            it = QTreeWidgetItem(['（空的处理链：用“添加步骤”）', '']); it.setFlags(Qt.NoItemFlags)
+            it = QTreeWidgetItem(['点击“添加步骤”开始处理', ''])
+            it.setFlags(Qt.ItemIsEnabled)
+            it.setForeground(0, QBrush(QColor(style.TEXT_2)))
             self.tree.addTopLevelItem(it)
+            it.setFirstColumnSpanned(True)
         self._filling = False
 
     def highlight(self, name):

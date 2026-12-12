@@ -193,15 +193,21 @@ def test_figure_buttons_count_only_exportable_curves(ui):
     for v in (1, 2):
         w.s.pin('t', v)
     app.processEvents()
-    assert '二维图' in e.map_btn.text()
-    assert '3 条动力学' in e.kin_btn.text() and '2 条光谱' in e.spec_btn.text()
+    buttons = (e.map_btn, e.kin_btn, e.spec_btn)
+    assert all(b.text() == '加入出图' for b in buttons)
+    assert '二维图' in e.map_btn.toolTip()
+    assert '3 条动力学' in e.kin_btn.toolTip() and '2 条光谱' in e.spec_btn.toolTip()
     w.s.edit_pin('wl', 0)
     w.s.edit_pin('t', 0)
     w.s.edit_pin('t', 1)
     app.processEvents()
-    assert '2 条动力学' in e.kin_btn.text()
-    assert '1 条光谱' in e.spec_btn.text() and '光标' in e.spec_btn.toolTip()
+    assert all(b.text() == '加入出图' for b in buttons)
+    assert '2 条动力学' in e.kin_btn.toolTip()
+    assert '1 条光谱' in e.spec_btn.toolTip() and '光标' in e.spec_btn.toolTip()
     e.add_kinetics()
     e.add_spectra()
     assert w.s.project.figures[-2]['params']['wavelengths'] == [520, 530]
     assert w.s.project.figures[-1]['params']['delays'] == [w.s.cursor[1]]
+    w.show_page('fit')
+    fit = w.pages['fit']
+    assert fit.fig_btn.text() == fit.peak.add.text() == w.pages['ana'].fig_btn.text() == '加入出图'
