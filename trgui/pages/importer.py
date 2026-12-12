@@ -18,7 +18,7 @@ from .metadata import CHOICES, MetadataDialog, bare_mode, field_label, filename_
 from .. import style
 from ..plotting import MapView
 from ..session import default_template_for, quality_table
-from ..widgets import Card, button, checkbox, field, hbox, hr, label, parse_float, sec
+from ..widgets import Card, ElidedLabel, Segmented, dataset_summary, button, checkbox, field, hbox, hr, label, parse_float, sec
 from ..log_text import log_text
 from .base import Page
 
@@ -140,10 +140,12 @@ class ImportPage(Page):
         self.table.setMinimumHeight(120)
         self.queue.add(self.table)
 
-        self.preview = Card('预览 · 按右侧设置读取的结果')
+        self.preview = Card('导入预览')
+        self.preview_scale = self.preview.add_head(Segmented([('linear','线性'), ('linlog','线性–对数')], 'linlog'))
+        self.preview_scale.changed.connect(self.update_preview_scale)
         pv = QWidget(); pl = QHBoxLayout(pv); pl.setContentsMargins(10, 4, 10, 10); pl.setSpacing(12)
         info = QWidget(); il = QVBoxLayout(info); il.setContentsMargins(0, 0, 0, 0); il.setSpacing(6)
-        self.pv_name = label('', 'title'); self.pv_summary = label('', 'lbl', wrap=True)
+        self.pv_name = ElidedLabel('title'); self.pv_summary = label('', 'lbl', wrap=True)
         self.pv_log = label('', 'quiet', wrap=True)
         self.pv_error = label('', 'bad', wrap=True); self.pv_error.hide()
         for w in (self.pv_name, self.pv_summary, self.pv_log, self.pv_error):
@@ -153,6 +155,7 @@ class ImportPage(Page):
         il.addStretch(1)
         info.setMinimumWidth(260)
         self.pv_map = MapView(compact=True)
+        self.pv_map.set_scale(self.preview_scale.value())
         pl.addWidget(info, 2); pl.addWidget(self.pv_map, 3)
         self.preview.add(pv)
 
@@ -228,7 +231,9 @@ class ImportPage(Page):
         self.template = QComboBox()
         p.add(field('处理链', self.template))
         p.add(button('应用到同类文件', '', self.apply_to_kind))
-        p.add(button('重导当前数据…', '', self.prepare_reimport))
+        self.reimport = p.add(button('重导当前数据…', '', self.prepare_reimport))
+        self.reimport.setEnabled(self.s.entry is not None)
+        self.s.currentChanged.connect(lambda *_: self.reimport.setEnabled(self.s.entry is not None))
         p.end()
         self.go = button('导入', 'primary', self.do_import)
         p.add_foot(self.go)
@@ -244,7 +249,7 @@ class ImportPage(Page):
     def refresh(self):
         current = self.template.currentData()
         self.template.blockSignals(True); self.template.clear()
-        self.template.addItem('自动：Kerr → Kerr-默认，TA → TA-默认，TRPL → TRPL-默认', '*auto*')
+        self.template.addItem('自动（按数据类型选用默认模板）', '*auto*')
         for name in self.s.project.templates:
             self.template.addItem(f'跟随模板 {name}（{self.s.template_users(name)} 个数据在用）', name)
         self.template.addItem('独立处理链（从空白开始）', '')
@@ -565,6 +570,10 @@ class ImportPage(Page):
         for w in self.matrix_fields:
             w.setVisible(fmt != 'kerr_h5')
 
+    def update_preview_scale(self, mode):
+        self.pv_map.set_scale(mode)
+        self.pv_map.set_data(self.pv_map.ds)
+
     def preview_selected(self):
         self.metadata_preview()
         self._preview_version += 1
@@ -598,7 +607,7 @@ class ImportPage(Page):
                 row.update(units=ds.meta.get('source_units', (ds.t_unit, ds.wl_unit)), unit_error='')
                 self.update_units(self.rows.index(row), row)
                 units = ds.meta.get('units_detected')
-                self.pv_summary.setText(ds.summary() + f'\n信号：{ds.signal.label}'
+                self.pv_summary.setText(dataset_summary(ds) + f'\n信号：{ds.signal.label}'
                                         + (f'\n单位：{log_text(units)}（不对就在右侧改）' if units else ''))
                 self.pv_log.setText(self._preview_log(ds))
                 self.pv_log.setToolTip(ds.log[-1] if ds.log else '')
@@ -616,6 +625,8 @@ class ImportPage(Page):
         """The import note in Chinese (WP8; the original is the tooltip), then the per-round quality table (WP3)."""
         from html import escape
         note = log_text(ds.log[-1]) if ds.log else ''
+        if ds.meta.get('importer') == 'matrix':
+            return '行是延时，列是光谱轴' if ds.meta.get('orientation') == 'rows_are_delays' else '行是光谱轴，列是延时'
         return escape(note) + '<br>' + quality_table(ds)
 
     # ---- import -----------------------------------------------------------------------------------------------
@@ -691,7 +702,7 @@ class ImportPage(Page):
                         continue
                     def summary(data):
                         counts = data.aux.get('frame_counts')
-                        return data.summary() + (f' · 有效帧 {int(counts.sum())}' if counts is not None else '')
+                        return dataset_summary(data) + (f' · 有效帧 {int(counts.sum())}' if counts is not None else '')
                     previous = summary(before) if before is not None else '原设置已无法读取当前文件'
                     details = f'原设置（按当前源文件）：{previous}\n新设置：{summary(ds)}'
                     if entry.sha256 != ds.meta['source_sha256']:

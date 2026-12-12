@@ -3,8 +3,9 @@ from PySide6.QtCore import Qt, QSignalBlocker
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHeaderView, QLineEdit, QSpinBox, QSplitter,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 from ..widgets import Card, button, checkbox, label, sec, field, fmt, hbox, hr, parse_float
-from ..plotting import CurvePlot
+from ..plotting import spectral_title, CurvePlot
 from .. import style
+from ..widgets import mark_input
 from .base import Page
 
 # Same column order as the kinetics table: inputs, results, then 固定 last.
@@ -76,6 +77,7 @@ class PeakPage(Page):
                                  tip='降噪后的残差和标准误偏小；与动力学拟合一样，默认用不含 SVD 的数据')
         p.add(self.skip_svd)
         self.go = button('拟合光谱峰', 'primary', self.run)
+        self.go.setToolTip('Ctrl+Enter')
         p.end(); p.add_foot(self.go)
         self.n.valueChanged.connect(self.rebuild)
         self.base.currentIndexChanged.connect(self.rebuild)
@@ -113,6 +115,8 @@ class PeakPage(Page):
                     it = QTableWidgetItem(value)
                     if j != INIT_COL or area:
                         it.setFlags(Qt.ItemIsEnabled)
+                    if j == INIT_COL:
+                        mark_input(it)
                     self.table.setItem(i, j, it)
                 check = QCheckBox()
                 check.setChecked(key in fixed); check.setEnabled(not area)
@@ -217,7 +221,7 @@ class PeakPage(Page):
             return
         self.curve.getPlotItem().getAxis('left').setLabel(ds.signal.label)
         self.resid.getPlotItem().getAxis('left').setLabel('残差')
-        self.resid.getPlotItem().getAxis('bottom').setLabel(f'光谱轴 ({self.unit})')
+        self.resid.getPlotItem().getAxis('bottom').setLabel(spectral_title(self.unit))
         r = self.result
         if r is None:
             self.card.setTitle('光谱峰拟合')

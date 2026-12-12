@@ -6,13 +6,13 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
-                               QProgressBar, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
+                               QProgressBar, QPushButton, QSizePolicy, QSplitter, QToolButton, QStackedWidget, QVBoxLayout, QWidget)
 
 from trcore import __version__
 from . import style
 from .session import Session
 from .sidebar import Sidebar
-from .widgets import ElidedLabel, label
+from .widgets import ElidedLabel, label, dataset_summary
 
 PAGES = [('import', '导入'), ('pre', '预处理'), ('explore', '探索'), ('fit', '拟合'), ('ana', '分析'), ('fig', '出图')]
 
@@ -36,14 +36,19 @@ class MainWindow(QMainWindow):
         root = QWidget(); root.setObjectName('canvas')
         outer = QVBoxLayout(root); outer.setContentsMargins(0, 0, 0, 0); outer.setSpacing(0)
         outer.addWidget(self._topbar())
-        body = QHBoxLayout(); body.setContentsMargins(0, 0, 0, 0); body.setSpacing(0)
+        self.columns = body = QSplitter(Qt.Horizontal)
+        body.setChildrenCollapsible(False)
+        body.setHandleWidth(5)
         self.sidebar = Sidebar(self.s)
         self.sidebar.stepClicked.connect(self.open_step)
         body.addWidget(self.sidebar)
         self.centers = QStackedWidget(); self.panels = QStackedWidget()
-        self.panels.setFixedWidth(308)
-        body.addWidget(self.centers, 1); body.addWidget(self.panels)
-        outer.addLayout(body, 1)
+        self.panels.setMinimumWidth(264)
+        self.centers.setMinimumWidth(500)
+        body.addWidget(self.centers)
+        body.addWidget(self.panels)
+        body.setStretchFactor(1, 1)
+        outer.addWidget(body, 1)
         self.setCentralWidget(root)
 
         self.pages = {}
@@ -51,8 +56,15 @@ class MainWindow(QMainWindow):
             page = classes['import_' if key == 'import' else key](self.s, self)
             self.pages[key] = page
             self.centers.addWidget(page.center); self.panels.addWidget(page.panel)
+        body.setSizes([268, 858, 304])
+        for i in (1, 2):
+            body.handle(i).setToolTip('拖动调整栏宽')
+        body.splitterMoved.connect(lambda *_: self.pages['fig'].layout_preview())
         self._menus()
         self._status()
+        pre = self.pages['pre']
+        for view in (pre.g_map, pre.c_map, self.pages['explore'].map):
+            view.hovered.connect(lambda text: self.statusBar().showMessage(text, 1800))
 
         for sig in (self.s.entriesChanged, self.s.currentChanged, self.s.recipeChanged, self.s.pinsChanged,
                     self.s.figuresChanged, self.s.scopeChanged):
@@ -74,7 +86,10 @@ class MainWindow(QMainWindow):
         lay.addWidget(symbol)
         name = QLabel('UltraSpecFlow'); name.setObjectName('title')
         lay.addWidget(name)
-        self.project_label = label('未命名项目', 'quiet')
+        self.project_label = ElidedLabel('quiet')
+        self.project_label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        self.project_label.setMaximumWidth(150)
+        self.project_label.setMinimumWidth(86)
         lay.addWidget(self.project_label)
         lay.addSpacing(16)
         tabs = QFrame(); tabs.setObjectName('tabs')
@@ -91,15 +106,57 @@ class MainWindow(QMainWindow):
         self.tpl_chip = QLabel(); self.tpl_chip.setObjectName('chipTpl')
         self.badge = QLabel(); self.badge.setObjectName('badge')
         lay.addWidget(self.tpl_chip); lay.addWidget(self.badge)
+        self.pane_buttons = QWidget()
+        row = QHBoxLayout(self.pane_buttons)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(3)
+        lay.addWidget(self.pane_buttons)
         return bar
+
+    def reset_columns(self):
+        for action in self.pane_actions:
+            action.setChecked(True)
+        self.columns.setSizes([268, max(500, self.columns.width()-582), 304])
+
+    def run_current(self):
+        if self.s.entry is None or self.s._busy:
+            return
+        page = self.pages[self.current]
+        if self.current == 'pre':
+            button = page.apply_btn
+        elif self.current == 'fit':
+            button = page.peak.go if page.mode.value() == 'peaks' else page.go
+        elif self.current == 'ana' and page.sub.value() == 'global':
+            button = page.go
+        else:
+            return
+        if button.isEnabled():
+            button.click()
 
     def _menus(self):
         m = self.menuBar().addMenu('文件')
         view = self.menuBar().addMenu('视图')
-        sidebar = view.addAction('显示数据栏')
-        sidebar.setCheckable(True)
-        sidebar.setChecked(True)
-        sidebar.toggled.connect(self.sidebar.setVisible)
+        self.pane_actions = []
+        for title, pane in [('数据栏', self.sidebar), ('参数栏', self.panels)]:
+            action = view.addAction('显示' + title)
+            action.setCheckable(True)
+            action.setChecked(True)
+            action.toggled.connect(pane.setVisible)
+            toggle = QToolButton()
+            toggle.setObjectName('paneSwitch')
+            action.setIconText(title)
+            action.setToolTip('收起或展开' + title)
+            action.toggled.connect(lambda _: QTimer.singleShot(0, self.pages['fig'].layout_preview))
+            toggle.setDefaultAction(action)
+            toggle.setCursor(Qt.PointingHandCursor)
+            self.pane_buttons.layout().addWidget(toggle)
+            self.pane_actions.append(action)
+        self.pane_actions[0].toggled.connect(self.pages['pre'].sync_scope)
+        view.addAction('恢复默认栏宽', self.reset_columns)
+        run = QAction('执行当前页主要操作', self)
+        run.setShortcuts([QKeySequence('Ctrl+Return'), QKeySequence('Ctrl+Enter')])
+        run.triggered.connect(self.run_current)
+        self.addAction(run)
         for text, key, slot in [('新建项目', QKeySequence.New, self.new_project), ('打开项目…', QKeySequence.Open, self.open_project),
                                 ('保存', QKeySequence.Save, self.save_project), ('另存为…', QKeySequence.SaveAs, self.save_as)]:
             a = QAction(text, self); a.setShortcut(key); a.triggered.connect(slot); m.addAction(a)
@@ -164,6 +221,7 @@ class MainWindow(QMainWindow):
         self._refresh_current()
 
     def open_step(self, step):
+        self.pane_actions[1].setChecked(True)
         self.pages['pre'].select_step(step)
         self.show_page('pre')
 
@@ -192,7 +250,7 @@ class MainWindow(QMainWindow):
             self.ds_label.setText(''); self.tpl_chip.hide(); self.badge.hide()
         else:
             try:
-                self.ds_label.setText(f'{self.s.name_of(e)} · {self.s.processed().summary()}')
+                self.ds_label.setText(f'{self.s.name_of(e)} · {dataset_summary(self.s.processed())}')
             except Exception as exc:
                 self.ds_label.setText(f'{self.s.name_of(e)} · 处理出错：{exc}')
             if e.template:

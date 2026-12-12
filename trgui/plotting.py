@@ -170,6 +170,14 @@ def resample(t, wl, z, scale: TimeScale, nrows=360):
     return rows, QRectF(wg[0] - half, yg[0] - hy, wg[-1] - wg[0] + 2 * half, yg[-1] - yg[0] + 2 * hy)
 
 
+def spectral_name(unit):
+    return {'nm': '波长', 'eV': '光子能量', 'cm⁻¹': '波数', 'px': '像素'}.get(unit, '光谱轴')
+
+
+def spectral_title(unit):
+    return f'{spectral_name(unit)} ({unit})'
+
+
 def _single_frame(view):
     # ViewBox.setBorder paints both the view and its foreground rect. Use just
     # the foreground so the image cannot cover the frame.
@@ -204,6 +212,10 @@ def styled_plot(plot: pg.PlotItem, x_title='', y_title=''):
     plot.context_actions = None
 
     def menu_at(ev):
+        if ev.button() == Qt.LeftButton and ev.double() and plot.sceneBoundingRect().contains(ev.scenePos()):
+            plot.reset_view()
+            ev.accept()
+            return
         if ev.button() != Qt.RightButton or not plot.vb.sceneBoundingRect().contains(ev.scenePos()):
             return
         menu = QMenu(plot.getViewWidget())
@@ -229,6 +241,7 @@ def split_marker(plot, angle):
 
 class MapView(QWidget):
     """2-D map with a cross-hair cursor; click sets the cursor. Overlays: a curve and points (chirp)."""
+    hovered = Signal(str)
     clicked = Signal(float, float)       # λ, t
 
     def __init__(self, compact=False):
@@ -258,6 +271,8 @@ class MapView(QWidget):
         for it in (self.curve, self.curve2, self.points, self.outliers):
             self.plot.addItem(it, ignoreBounds=True)
         self.plot.scene().sigMouseClicked.connect(self._click)
+        self._hover_proxy = pg.SignalProxy(self.plot.scene().sigMouseMoved, rateLimit=30,
+                                           delay=.035, slot=self._hover)
         self.ds = None
         self.default_rect = None
         self.pin_lines = []
@@ -273,7 +288,7 @@ class MapView(QWidget):
         self.default_rect = None
         if ds is None:
             self.image.clear(); return
-        z = ds.z
+        self._z = z = ds.z
         img, rect = resample(ds.t, ds.wl, z, self.scale)
         if img is None:
             self.image.clear(); return
@@ -296,9 +311,9 @@ class MapView(QWidget):
         else:
             self.bar.setColorMap(cmap); self.bar.setLevels(lv)
         self.image.setLevels(lv)
-        self.plot.getAxis('bottom').setLabel(f'{"Wavelength" if ds.wl_unit == "nm" else "Energy"} ({ds.wl_unit})',
+        self.plot.getAxis('bottom').setLabel(spectral_title(ds.wl_unit),
                                              color=style.TEXT_2)
-        self.plot.getAxis('left').setLabel(f'Delay ({ds.t_unit})', color=style.TEXT_2)
+        self.plot.getAxis('left').setLabel(f'延时 ({ds.t_unit})', color=style.TEXT_2)
         bar_axis = self.bar.getAxis('right')
         bar_axis.setWidth(None)  # let AxisItem reserve both the measured tick width and rotated title
         bar_axis.setStyle(autoExpandTextSpace=True, tickTextOffset=5)
@@ -350,7 +365,25 @@ class MapView(QWidget):
         self.points.setData(*xy(*(pts if pts is not None else (None, None))))
         self.outliers.setData(*xy(*(bad if bad is not None else (None, None))))
 
+    def _hover(self, args):
+        ds = self.ds
+        pos = args[0]
+        if ds is None or self.default_rect is None or not self.plot.vb.sceneBoundingRect().contains(pos):
+            return
+        pt = self.plot.vb.mapSceneToView(pos)
+        if not self.default_rect.contains(pt):
+            return
+        # Read the closest original sample, never the interpolated display pixel.
+        t = float(self.scale.inv(pt.y()))
+        i = int(np.argmin(np.where(self.scale.valid(ds.t), abs(ds.t - t), np.inf)))
+        j = int(np.argmin(abs(ds.wl - pt.x())))
+        z = self._z[i, j]
+        value = f'{z:.6g} {ds.signal.unit}' if np.isfinite(z) else '无数据'
+        self.hovered.emit(f'最近采样点   {ds.wl[j]:.6g} {ds.wl_unit}   ·   {ds.t[i]:.6g} {ds.t_unit}   ·   {ds.signal.name}  {value}')
+
     def _click(self, ev):
+        if ev.double():
+            return
         if ev.button() != Qt.LeftButton or self.ds is None:
             return
         p = self.plot.vb.mapSceneToView(ev.scenePos())

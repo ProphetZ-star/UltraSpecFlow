@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QHeade
 from trcore import export
 
 from .. import style
-from ..widgets import Card, Segmented, button, field, hbox, hr, label, sec
+from ..widgets import preset_title, Card, Segmented, button, field, hbox, hr, label, sec
 from .base import Page
 
 STATE = {'new': ('未生成', style.TEXT_3), 'ok': ('已是最新', style.GOOD), 'stale': ('需要重新生成', style.WARN),
@@ -106,11 +106,12 @@ class FiguresPage(Page):
             state = self.s.figure_state(f)
             text, color = STATE[state]
             o = f['options']
-            cells = [f['title'], data, self.s.preset_for(f) if entry_ok else '—',
+            preset = self.s.preset_for(f) if entry_ok else '—'
+            cells = [f['title'], data, preset_title(preset),
                      f'{o.get("width_mm", 60)} × {o.get("height_mm", 50)}', text]
             for c, t in enumerate(cells):
                 it = QTableWidgetItem(t)
-                it.setToolTip(t)
+                it.setToolTip(f'{t}（{preset}）' if c == 2 else t)
                 if c == 4:
                     it.setForeground(QColor(color))
                     if f.get('error'):
@@ -130,6 +131,7 @@ class FiguresPage(Page):
         self._filling = False
         problems = export.Plotting.from_env().problems()
         if problems:
+            problems = [msg.replace(' not found at ', ' 未找到，路径为 ') for msg in problems]
             self.env.setText('这台电脑不能出图：' + '；'.join(problems) + '。仍可“只导出 CSV”，到装 Origin 的电脑上出图。')
             self.env.setObjectName('warn')
         else:
@@ -152,7 +154,7 @@ class FiguresPage(Page):
         return self.s.project.figures[sel[0]] if sel else None
 
     def layout_preview(self):
-        narrow = self.win.width() <= 1240
+        narrow = self.center.width() <= 660
         self.split.setOrientation(Qt.Vertical if narrow else Qt.Horizontal)
         spec = self._spec()
         png = spec.get('png') if spec else None
@@ -211,7 +213,8 @@ class FiguresPage(Page):
         if f['what'] in ('fit', 'components'):
             detail.append('运行时按保存的设置重新拟合')
         if params.get('normalize') not in (None, 'none', False):
-            detail.append(f'归一化：{params["normalize"]}')
+            mode = {'peak':'峰值 |Z|', 'area':'绝对值积分', 'point':'光标位置'}
+            detail.append('归一化：' + mode.get(params['normalize'], '已启用'))
         if f.get('note'):
             detail.append(f['note'])
         if f.get('error'):

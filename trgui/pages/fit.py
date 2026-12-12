@@ -15,6 +15,7 @@ from trcore.export import fit_table
 from trcore.slices import kinetics
 
 from .. import style
+from ..widgets import mark_input
 from ..log_text import log_text
 from ..plotting import CurvePlot
 from ..widgets import (Card, Segmented, button, checkbox, field, fmt, hbox, hr, label, parse_float, sec)
@@ -165,7 +166,7 @@ class FitPage(Page):
         self.irf.changed.connect(self._irf_changed)
         p.add(self.irf)
         self.fwhm = QLineEdit('0.1'); self.fit_fwhm = checkbox('拟合 FWHM')
-        self.fwhm_row = p.add(hbox(field('FWHM (ps)', self.fwhm), self.fit_fwhm))
+        self.fwhm_row = p.add(field('FWHM (ps)', hbox(self.fwhm, self.fit_fwhm)))
         self.irf_file = QLineEdit(); self.irf_pick = button('选择…', 'small', self._pick_irf)
         self.irf_unit = QComboBox()
         for key, text in [('auto', '按表头'), ('fs', 'fs'), ('ps', 'ps'), ('ns', 'ns')]:
@@ -173,7 +174,7 @@ class FitPage(Page):
         self.irf_row = p.add(field('实测 IRF 文件（两列：t, y）', hbox(self.irf_file, self.irf_pick)))
         self.irf_unit_row = p.add(field('IRF 时间单位（表头没写单位时必须选）', self.irf_unit))
         self.t0 = QLineEdit('0'); self.fit_t0 = checkbox('拟合 t₀', True)
-        p.add(hbox(field('t₀ (ps)', self.t0), self.fit_t0))
+        p.add(field('t₀ (ps)', hbox(self.t0, self.fit_t0)))
         p.add(hr())
         p.add(sec('权重与数据'))
         self.weights = QComboBox()
@@ -186,6 +187,7 @@ class FitPage(Page):
         self.error = p.add(label('', 'bad', wrap=True)); self.error.hide()
         p.end()
         self.go = button('拟合', 'primary', self.run)
+        self.go.setToolTip('Ctrl+Enter')
         p.add_foot(self.go)
         self._model_changed(); self._irf_changed()
 
@@ -411,7 +413,7 @@ class FitPage(Page):
             self.resid.line(r.t, r.residuals, style.ACCENT, 1)
         self.curve.getPlotItem().getAxis('left').setLabel(ds.signal.label)
         self.resid.getPlotItem().getAxis('left').setLabel('残差')
-        self.resid.getPlotItem().getAxis('bottom').setLabel(f'Delay ({ds.t_unit})')
+        self.resid.getPlotItem().getAxis('bottom').setLabel(f'延时 ({ds.t_unit})')
         title = f'动力学 · {fmt(k["center"], 5)} ± {fmt(half)} {ds.wl_unit}（{k["columns"]} 列）'
         if r is not None:
             title += ' · 红线为拟合'
@@ -471,6 +473,8 @@ class FitPage(Page):
             c = QTableWidgetItem(fmt(se, 3) if se is not None else '—'); c.setFlags(Qt.ItemIsEnabled)
             d = QTableWidgetItem(fmt(rs, 3) if rs is not None else '—'); d.setFlags(Qt.ItemIsEnabled)
             for col, it in enumerate((a, b, v, c, d)):
+                if col == 1:
+                    mark_input(it)
                 self.table.setItem(i, col, it)
             box = self.table.cellWidget(i, FIX_COL)
             if box is None:

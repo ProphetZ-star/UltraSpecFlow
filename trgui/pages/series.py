@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QSplit
                                QTableWidget, QTableWidgetItem, QVBoxLayout)
 from ..session import AXES, FIELDS, axis_text, display, group_entries, kind_key
 from ..plotting import styled_plot
-from ..widgets import button, hbox, label, sec, field, hr
+from ..widgets import Card, ElidedLabel, button, hbox, label, sec, field, hr
 from .base import Page
 from .metadata import MetadataDialog, field_label
 
@@ -48,6 +48,18 @@ def standard_error(record, key, kind):
     return None
 
 
+def metric_name(key):
+    for prefix, title in [('center','峰位 '), ('amp','峰高 '), ('area','峰面积 '),
+                          ('fwhm','半高全宽 '), ('tau','寿命 τ'), ('A','幅度 A')]:
+        suffix = key[len(prefix):]
+        if key.startswith(prefix) and suffix.isdigit():
+            if prefix in ('tau', 'A'):
+                suffix = suffix.translate(str.maketrans('0123456789', '₀₁₂₃₄₅₆₇₈₉'))
+            return title + suffix
+    return {'offset':'偏置', 'slope':'基线斜率', 't0':'时间零点 t₀', 'fwhm':'仪器响应半高全宽',
+            'beta':'拉伸指数 β', 'k':'速率常数 k', 'base':'基线'}.get(key, key)
+
+
 class SeriesPage(Page):
     def __init__(self, session, window):
         super().__init__(session, window)
@@ -56,26 +68,34 @@ class SeriesPage(Page):
         self.running = False
         lay = QVBoxLayout(self.center)
         lay.setContentsMargins(0, 0, 0, 0)
-        self.head = label('', 'title', wrap=True)
-        self.edit = button('编辑元数据…', 'small', self.metadata)
-        header = hbox(self.head, self.edit)
-        header.layout().setStretch(0, 1)
-        lay.addWidget(header)
+        lay.setSpacing(0)
         split = QSplitter(Qt.Vertical)
+        split.setChildrenCollapsible(False)
+        split.setHandleWidth(8)
+        self.chart = Card('系列趋势')
+        self.head = ElidedLabel('quiet')
+        self.chart.add_head(self.head)
+        self.chart._headlay.setStretch(1, 0)
+        self.chart._headlay.setStretch(2, 1)
+        self.edit = self.chart.add_head(button('编辑元数据…', 'small', self.metadata))
         self.plot = pg.PlotWidget()
         styled_plot(self.plot.getPlotItem())
         self.legend = self.plot.addLegend(frame=False)
-        split.addWidget(self.plot)
+        self.chart.add(self.plot)
+        self.note = label('', 'quiet', wrap=True)
+        self.chart.add(hbox(self.note, margins=(10, 4, 10, 9)), 0)
+        split.addWidget(self.chart)
+        self.results = Card('逐文件结果')
         self.table = QTableWidget()
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().hide()
-        split.addWidget(self.table)
+        self.table.verticalHeader().setDefaultSectionSize(26)
+        self.results.add(self.table)
+        split.addWidget(self.results)
         split.setSizes([360, 185])
         lay.addWidget(split, 1)
-        self.note = label('', 'quiet', wrap=True)
-        lay.addWidget(self.note)
         p = self.panel
         p.add(sec('系列汇总'))
         self.axis, self.group, self.mode, self.source, self.metric = [combo() for _ in range(5)]
@@ -88,25 +108,27 @@ class SeriesPage(Page):
         p.add(hr())
         self.mode.addItem('动力学', 'fit')
         self.mode.addItem('光谱峰', 'peaks')
+        p.add(sec('批量拟合'))
         p.add(field('拟合类型', self.mode))
         p.add(field('复用组内拟合设置', self.source))
         self.details = p.add(label('', 'quiet', wrap=True))
         self.run_btn = button('批量拟合本组', 'primary', self.run)
-        p.add(self.run_btn)
         p.add(label('保留每份数据的处理链和单独拟合。重新运行会更新本组同类型的批量结果。', 'quiet', wrap=True))
         p.add(hr())
+        p.add(sec('趋势图'))
         p.add(field('显示指标', self.metric))
         self.uncertainty = combo()
         self.uncertainty.addItem('局部标准误', 'stderr')
         self.uncertainty.addItem('轮间标准误', 'round_se')
         self.uncertainty.addItem('不显示', '')
-        p.add(field('误差棒 (±1 SE)', self.uncertainty))
+        p.add(field('误差棒（±1 标准误）', self.uncertainty))
         self.uncertainty.currentIndexChanged.connect(self.draw)
         p.end()
-        self.csv_btn = button('导出汇总 CSV…', '', self.save)
-        self.origin_btn = button('Origin 绘制趋势…', '', self.origin)
-        p.add_foot(self.csv_btn)
-        p.add_foot(self.origin_btn)
+        self.csv_btn = button('导出 CSV…', '', self.save)
+        self.origin_btn = button('绘制趋势…', '', self.origin)
+        self.origin_btn.setToolTip('使用 Origin 绘制趋势图')
+        p.add_foot(self.run_btn)
+        p.add_foot(hbox(self.csv_btn, self.origin_btn))
         self.axis.currentIndexChanged.connect(self.refresh)
         self.group.currentIndexChanged.connect(self.populate)
         self.mode.currentIndexChanged.connect(self.populate)
@@ -174,13 +196,16 @@ class SeriesPage(Page):
         if not settings:
             text = '先在拟合页完成一次对应类型的拟合，再回到这里。'
         elif self.kind == 'fit':
-            text = (f'{settings["center"]:g} ± {settings["half_width"]:g} {settings["wl_unit"]}'
-                    f'  ·  {settings.get("model", "exp")} × {settings.get("n", 2)}')
+            model = {'exp':'指数', 'stretched':'拉伸指数', 'bimolecular':'双分子'}.get(settings.get('model','exp'), '自定义')
+            if settings.get('model', 'exp') == 'exp':
+                model = f'{settings.get("n", 2)} 分量指数'
+            text = f'{settings["center"]:g} ± {settings["half_width"]:g} {settings["wl_unit"]}  ·  {model}'
         else:
-            text = (f'{settings["delay"]:g} ps  ·  {settings.get("shape", "gaussian")} × {settings.get("n", 1)}'
+            shape = '洛伦兹' if settings.get('shape') == 'lorentzian' else '高斯'
+            text = (f'{settings["delay"]:g} ps  ·  {shape} × {settings.get("n", 1)}'
                     '。多峰按原编号显示，请核对峰序。')
         self.details.setText(text)
-        self.details.setToolTip(json.dumps(settings, ensure_ascii=False, indent=1))
+        self.details.setToolTip(text)
 
     def busy(self, state):
         self.running = state
@@ -229,7 +254,12 @@ class SeriesPage(Page):
         for k in self.names:
             self.headers.append(k + (f' ({self.units[k]})' if self.units[k] else ''))
         self.table.setColumnCount(len(self.headers))
-        self.table.setHorizontalHeaderLabels(self.headers)
+        # CSV retains its stable machine-readable parameter keys.
+        self.results.setTitle(f'逐文件结果 · {len(valid)} / {len(self.items)} 份有效')
+        self.display_names = {k: metric_name(k) + (f' ({self.units[k]})' if self.units[k] else '')
+                              for k in self.names}
+        self.table.setHorizontalHeaderLabels(self.headers[:len(self.headers)-len(self.names)]
+                                             + list(self.display_names.values()))
         self.table.setRowCount(len(self.items))
         self.values = []
         for j, ((i, x), record) in enumerate(zip(self.items, self.records)):
@@ -240,11 +270,14 @@ class SeriesPage(Page):
             row.extend(record.get('values', {}).get(k) for k in self.names)
             self.values.append(row)
             for col, value in enumerate(row):
-                cell = QTableWidgetItem(f'{value:.7g}' if isinstance(value, float) else display(value))
-                cell.setToolTip(display(value))
+                numeric = isinstance(value, (float, np.floating))
+                cell = QTableWidgetItem(f'{value:.4g}' if numeric else display(value))
+                cell.setToolTip(str(value) if numeric else display(value))
+                if numeric:
+                    cell.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 self.table.setItem(j, col, cell)
         self.table.setColumnWidth(0, 168)
-        self.table.setColumnWidth(1, 78)
+        self.table.setColumnWidth(1, max(84, self.table.horizontalHeader().sectionSizeHint(1)+12))
         self.table.setColumnWidth(2, 74)
         for col in range(3, len(self.headers)):
             self.table.resizeColumnToContents(col)
@@ -252,20 +285,14 @@ class SeriesPage(Page):
             previous = self.metric.currentData()
             self.metric.clear()
             for k in self.names:
-                title = {'offset':'偏置', 'slope':'基线斜率', 't0':'时间零点', 'fwhm':'仪器响应半高全宽',
-                         'beta':'拉伸指数 β', 'k':'速率常数 k'}.get(k, k)
-                for prefix, text in [('center','峰位 '),('amp','峰高 '),('area','峰面积 '),('fwhm','半高全宽 '),
-                                     ('tau','寿命 τ'),('A','幅度 A')]:
-                    if k.startswith(prefix) and k[len(prefix):].isdigit():
-                        title = text + k[len(prefix):]
-                        break
-                self.metric.addItem(title + (f' ({self.units[k]})' if self.units[k] else ''), k)
+                self.metric.addItem(self.display_names[k], k)
             if self.kind == 'fit' and valid:
                 self.metric.addItem('归一化动力学叠图', 'overlay')
             self.metric.setCurrentIndex(max(0, self.metric.findData(previous)))
         self.draw()
 
     def draw(self):
+        self.chart.setTitle('动力学叠图' if self.metric.currentData() == 'overlay' else '系列趋势')
         self.plot.clear()
         self.legend.clear()
         self.legend.setVisible(self.metric.currentData() == 'overlay')
