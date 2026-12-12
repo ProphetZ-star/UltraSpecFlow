@@ -234,11 +234,17 @@ def test_queue_reading_preference_and_saved_entries(tmp_path, monkeypatch):
         wait()
         assert p.bare.currentData() == 'energy'
         assert metadata.resolve(p.with_kind(p.queue_rows()), 'auto') == ['energy']*5
-        p.table.item(0,3).setText('290')
+        def col(title):
+            return [p.table.horizontalHeaderItem(i).text() for i in range(p.table.columnCount())].index(title)
+        assert '温度 (K)' not in [p.table.horizontalHeaderItem(i).text() for i in range(p.table.columnCount())]
+        p.rows[1]['meta']['temperature_K'] = 295.     # one file with a temperature shows the column
+        p.fill_table()
+        p.table.item(0, col('温度 (K)')).setText('290')
         p.bare.setCurrentIndex(1)
         assert p.rows[0]['meta']['temperature_K'] == 290
-        p.table.item(0,3).setText('')
-        assert [p.table.item(i,2).text() for i in range(5)] == ['5','10','20','50','100']
+        p.table.item(0, col('温度 (K)')).setText('')
+        p.rows[1]['meta'].pop('temperature_K')
+        assert [p.table.item(i, col('通量 (µJ cm⁻²)')).text() for i in range(5)] == ['5','10','20','50','100']
         assert '按通量' in p.rows[0]['notes'][0] and metadata.bare_mode() == 'fluence'
         assert metadata.resolve(p.with_kind(p.queue_rows()), 'auto') == ['fluence']*5
         p.do_import()

@@ -50,12 +50,41 @@ def window():
     app.processEvents()
 
 
+def headers(page):
+    return [page.table.horizontalHeaderItem(i).text() for i in range(page.table.columnCount())]
+
+
+def test_queue_shows_filled_conditions(window, tmp_path, monkeypatch):
+    from PySide6.QtCore import QSettings
+    pref = QSettings(str(tmp_path/'prefs.ini'), QSettings.IniFormat)
+    monkeypatch.setattr('trgui.pages.importer.filename_prefs', lambda: pref)
+    app, win = window
+    page = win.pages['import']
+    assert headers(page) == ['文件', '识别', '状态']
+    page.recognize.setChecked(True)
+    page.bare.setCurrentIndex(page.bare.findData('energy'))
+    files = [tmp_path/f'Film_TA_{e}uJ.csv' for e in [10, 20]]
+    for file in files:
+        file.write_text('Delay (fs),500 nm,550 nm\n0,1,2\n100,2,3\n')
+    page.add_files(files)
+    assert headers(page) == ['文件', '识别', '脉冲能量 (µJ)', '状态']
+    assert [page.table.item(i, 2).text() for i in range(2)] == ['10', '20']
+    assert page.table.item(0, 3).text() == '就绪'
+    assert not page.table.item(0, 3).flags() & Qt.ItemIsEditable
+    app.processEvents()
+    h = page.table.horizontalHeader()
+    assert h.length() == page.table.viewport().width()
+    page.clear_queue()
+    assert headers(page) == ['文件', '识别', '状态']
+
+
 def test_shared_edges(window):
     app, win = window
     page = win.pages['import']
     h = page.table.horizontalHeader()
-    for i in range(4):
-        before = [h.sectionSize(j) for j in range(5)]
+    n = h.count()
+    for i in range(n - 1):
+        before = [h.sectionSize(j) for j in range(n)]
         p = QPoint(h.sectionViewportPosition(i + 1), 10)
         q = p + QPoint(8, 0)
         QTest.mousePress(h.viewport(), Qt.LeftButton, Qt.NoModifier, p)
@@ -64,7 +93,7 @@ def test_shared_edges(window):
         app.processEvents()
         before[i] += 8
         before[i + 1] -= 8
-        assert [h.sectionSize(j) for j in range(5)] == before
+        assert [h.sectionSize(j) for j in range(n)] == before
     win.resize(1180, 720)
     app.processEvents()
     assert h.length() == page.table.viewport().width()
@@ -95,9 +124,15 @@ def test_queue_recommendation_and_units(window, tmp_path, monkeypatch):
     assert not win.s._busy
     assert 'ns / nm' in page.table.item(0, 1).text()
     assert all('fs / nm' in page.table.item(i, 1).text() for i in range(1, 5))
-    page.table.item(0, 3).setText('290')
-    page.table.item(1, 3).setText('300')
+    # Only conditions some file has get a column.
+    assert headers(page) == ['文件', '识别', '通量 (µJ cm⁻²)', '状态']
+    for r, temperature in zip(page.rows[:2], (290, 300)):
+        r['meta']['temperature_K'] = temperature
+    page.fill_table(); page.metadata_preview()
+    assert headers(page) == ['文件', '识别', '温度 (K)', '通量 (µJ cm⁻²)', '状态']
     assert '不分系列' in page.series.currentText()
+    page.table.item(2, 2).setText('295')
+    assert page.rows[2]['meta']['temperature_K'] == 295
 
 
 def test_frame_legend_and_bar(window, tmp_path):
@@ -129,3 +164,58 @@ def test_frame_legend_and_bar(window, tmp_path):
     for key in (e.kin_pins, e.spec_pins):
         assert not key.widget().autoFillBackground()
         assert 'background: transparent' in key.styleSheet()
+
+
+def drag(app, view, button, a, b, steps=6):
+    """Press at a, move to b with the button held, release (view coordinates of a GraphicsView)."""
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QMouseEvent
+    port = view.viewport()
+
+    def send(kind, pos, held, which):
+        pos = QPointF(pos)
+        app.sendEvent(port, QMouseEvent(kind, pos, QPointF(port.mapToGlobal(pos.toPoint())), which, held, Qt.NoModifier))
+        app.processEvents()
+    send(QEvent.MouseButtonPress, a, button, button)
+    for k in range(1, steps + 1):
+        send(QEvent.MouseMove, a + (b - a) * k / steps, button, Qt.NoButton)
+    send(QEvent.MouseButtonRelease, b, Qt.NoButton, button)
+
+
+def test_map_box_zoom_middle_pan_and_limits(window, tmp_path):
+    from PySide6.QtCore import QPointF
+    app, win = window
+    path = tmp_path/'s.csv'
+    path.write_text('Delay (ps),500,520,540,560,580,600\n' +
+                    ''.join(f'{t},1,2,3,4,5,6\n' for t in (-1, 0, 1, 2, 3, 4, 5)))
+    win.s.add_entry(path, 'matrix', {}, '', {})
+    win.s.set_current(0)
+    win.show_page('explore')
+    app.processEvents()
+    m = win.pages['explore'].map
+    m.scale.mode = 'linear'; m.set_data(m.ds)
+    vb, rect = m.plot.vb, m.default_rect
+    app.processEvents()
+    cursor = win.s.cursor
+    to_view = lambda x, y: m.glw.mapFromScene(vb.mapViewToScene(QPointF(x, y)))
+    # Left drag: zoom to the drawn box, the cursor stays.
+    drag(app, m.glw, Qt.LeftButton, to_view(520, 0.5), to_view(560, 3.5))
+    (x0, x1), (y0, y1) = vb.viewRange()
+    assert x0 == pytest.approx(520, abs=2) and x1 == pytest.approx(560, abs=2)
+    assert y0 == pytest.approx(.5, abs=.2) and y1 == pytest.approx(3.5, abs=.2)
+    assert win.s.cursor == cursor
+    # Middle drag pans without changing the zoom.
+    width = x1 - x0
+    drag(app, m.glw, Qt.MiddleButton, to_view(540, 2), to_view(530, 2))
+    (p0, p1), _ = vb.viewRange()
+    assert p1 - p0 == pytest.approx(width, rel=1e-3) and p0 > x0 + 3
+    # ...but never past the data.
+    drag(app, m.glw, Qt.MiddleButton, to_view(530, 2), to_view(400, 2), steps=12)
+    (p0, p1), _ = vb.viewRange()
+    assert p1 <= rect.right() + 1e-6 and p1 - p0 == pytest.approx(width, rel=1e-3)
+    vb.scaleBy((20, 20))
+    (p0, p1), (q0, q1) = vb.viewRange()
+    assert rect.left() - 1e-6 <= p0 and p1 <= rect.right() + 1e-6
+    assert rect.top() - 1e-6 <= q0 and q1 <= rect.bottom() + 1e-6
+    m.restore_view()
+    assert vb.viewRange()[0] == pytest.approx([rect.left(), rect.right()])
