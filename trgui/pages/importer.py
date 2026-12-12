@@ -120,19 +120,17 @@ class ImportPage(Page):
                     None, button('移除选中', 'small', self.remove_selected),
                     button('清空队列', 'small', self.clear_queue), margins=(10, 6, 8, 4))
         self.queue.add(head, 0)
-        self.table = QTableWidget(0, 5)
+        self.table = QTableWidget(0, 3)
         self.table.setHorizontalHeader(QueueHeader(self.table))
-        self.table.setHorizontalHeaderLabels(['文件', '识别', '通量 (µJ cm⁻²)', '温度 (K)', '状态'])
-        self.table.horizontalHeaderItem(1).setToolTip('时间 / 光谱轴。* 表示文件未注明，使用假定单位。')
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(23)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(QHeaderView.Interactive)
         hh.setMinimumSectionSize(56)
-        for i, width in enumerate((190, 160, 104, 78, 70)):
-            hh.resizeSection(i, width)
+        self.meta_keys = None
         self._file_auto = True
+        self._set_columns([])
         hh.sectionResized.connect(self._manual_width)
         hh.geometriesChanged.connect(self._fit_file_width)
         self.table.itemSelectionChanged.connect(self.preview_selected)
@@ -347,6 +345,30 @@ class ImportPage(Page):
         self.pv_meta.setText((info or '可在“元数据与系列”中填写实验条件') +
                              ('\n' + '，'.join(r['notes']) if r['notes'] else ''))
 
+    def _set_columns(self, keys):
+        """Queue columns: file, recognition, then only the conditions some file has, then status."""
+        if keys == self.meta_keys:
+            return
+        hh = self.table.horizontalHeader()
+        first = self.meta_keys is None
+        old = {k: hh.sectionSize(i + 2) for i, k in enumerate(self.meta_keys or [])}
+        fixed = (160, 70) if first else (hh.sectionSize(1), hh.sectionSize(hh.count() - 1))
+        self.meta_keys = list(keys)
+        self._resizing = True
+        self.table.setColumnCount(3 + len(keys))
+        self.table.setHorizontalHeaderLabels(['文件', '识别'] + [field_label(k) for k in keys] + ['状态'])
+        self.table.horizontalHeaderItem(1).setToolTip('时间 / 光谱轴。* 表示文件未注明，使用假定单位。')
+        for i, k in enumerate(keys, 2):
+            self.table.horizontalHeaderItem(i).setToolTip('双击单元格修改；更多条件见“元数据与系列…”')
+            hh.resizeSection(i, old.get(k) or max(78, hh.sectionSizeFromContents(i).width() + 12))
+        hh.resizeSection(1, fixed[0])
+        hh.resizeSection(hh.count() - 1, fixed[1])
+        if first:
+            hh.resizeSection(0, 190)
+        self._resizing = False
+        if not first:
+            self._fit_file_width()
+
     def _manual_width(self, column, old, new):
         if column == 0 and not getattr(self, '_resizing', False) and self.table.horizontalHeader().drag is None:
             self._file_auto = False
@@ -373,6 +395,9 @@ class ImportPage(Page):
 
     def fill_table(self):
         self.table.blockSignals(True)
+        # Experimental conditions that at least one file has; the sample name stays in the preview and dialog.
+        self._set_columns([key for key, _, _ in AXES.values() if key != 'sample'
+                           and any(r['meta'].get(key) not in ('', None) for r in self.rows)])
         self.table.setRowCount(len(self.rows))
         probes = []
         for i, r in enumerate(self.rows):
@@ -381,17 +406,18 @@ class ImportPage(Page):
                 r.update(unit_key=key, units=None, unit_error='')
                 probes.append((r, key))
             kind = self.kind_text(r)
-            cells = [Path(r['path']).name, kind, display(r['meta'].get('fluence_uJcm2')),
-                     display(r['meta'].get('temperature_K')), r['status']]
+            cells = ([Path(r['path']).name, kind] + [display(r['meta'].get(k)) for k in self.meta_keys]
+                     + [r['status']])
+            last = len(cells) - 1
             for c, text in enumerate(cells):
                 it = QTableWidgetItem(text)
-                if c in (0, 1, 4) or r.get('target') or r['status'] == '已导入':
+                if c in (0, 1, last) or r.get('target') or r['status'] == '已导入':
                     it.setFlags(it.flags() & ~Qt.ItemIsEditable)
                 if c == 0:
                     it.setToolTip(r['path'])
                 if c == 1:
                     it.setToolTip(self.unit_tip(r))
-                if c == 4:
+                if c == last:
                     color = {'就绪': style.GOOD, '已导入': style.TEXT_3}.get(r['status'], style.BAD)
                     it.setForeground(QColor(color))
                     if r['error']:
@@ -404,7 +430,8 @@ class ImportPage(Page):
 
     def _cell_edited(self, item):
         r = self.rows[item.row()]
-        key = {2: 'fluence_uJcm2', 3: 'temperature_K'}.get(item.column())
+        c = item.column() - 2
+        key = self.meta_keys[c] if 0 <= c < len(self.meta_keys) else None
         if key:
             try:
                 value = convert(key, item.text())

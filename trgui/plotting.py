@@ -8,7 +8,7 @@ from __future__ import annotations
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import QMenu, QVBoxLayout, QWidget
 
 from . import style
@@ -252,6 +252,26 @@ def split_marker(plot, angle):
     return line
 
 
+def box_and_pan(vb: pg.ViewBox):
+    """Left drag zooms to the drawn box, middle drag pans. (In pyqtgraph's RectMode both buttons draw boxes.)"""
+    vb.setMouseMode(pg.ViewBox.RectMode)
+    vb.rbScaleBox.setPen(pg.mkPen(style.ACCENT, width=1))
+    vb.rbScaleBox.setBrush(pg.mkBrush(QColor(style.ACCENT).red(), QColor(style.ACCENT).green(),
+                                      QColor(style.ACCENT).blue(), 40))
+    drag = vb.mouseDragEvent
+
+    def mouse_drag(ev, axis=None):
+        if ev.button() != Qt.MiddleButton:
+            return drag(ev, axis)
+        vb.state['mouseMode'] = pg.ViewBox.PanMode
+        try:
+            drag(ev, axis)
+        finally:
+            vb.state['mouseMode'] = pg.ViewBox.RectMode
+
+    vb.mouseDragEvent = mouse_drag
+
+
 class MapView(QWidget):
     """2-D map with a cross-hair cursor; click sets the cursor. Overlays: a curve and points (chirp)."""
     hovered = Signal(str)
@@ -267,6 +287,8 @@ class MapView(QWidget):
         self.axis = TimeAxisItem('left', self.scale)
         self.plot = styled_plot(self.glw.addPlot(row=0, col=0, axisItems={'left': self.axis}))
         self.plot.setMouseEnabled(x=True, y=True)
+        # Left drag draws a zoom box, middle drag pans; limits (set_data) keep the view on the data.
+        box_and_pan(self.plot.vb)
         self.split = split_marker(self.plot, 0)
         self.plot.reset_view = self.restore_view
         self.image = pg.ImageItem()
@@ -299,6 +321,7 @@ class MapView(QWidget):
         """ds: a Dataset (its z is shown as is: pass ds.aligned() for chirp-corrected maps)."""
         self.ds = ds
         self.default_rect = None
+        self.plot.vb.setLimits(xMin=None, xMax=None, yMin=None, yMax=None)
         if ds is None:
             self.image.clear(); return
         self._z = z = ds.z
@@ -333,6 +356,7 @@ class MapView(QWidget):
         bar_axis.setLabel(ds.signal.label, color=style.TEXT_2)
         self.plot.setTitle(title, color=style.TEXT_2, size='8pt') if title else self.plot.setTitle(None)
         self.default_rect = rect
+        self.plot.vb.setLimits(xMin=rect.left(), xMax=rect.right(), yMin=rect.top(), yMax=rect.bottom())
         self.restore_view()
 
     def restore_view(self):

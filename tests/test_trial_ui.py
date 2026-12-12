@@ -30,14 +30,16 @@ def test_interactive_queue_widths(ui):
     win.show_page('import')
     p = win.pages['import']
     h = p.table.horizontalHeader()
-    widths = [225, 146, 111, 93, 73]
+    # An empty queue has file, recognition and status; condition columns appear with data.
+    widths = [225, 146, 73]
+    assert h.count() == 3
     for i, width in enumerate(widths):
         assert h.sectionResizeMode(i) == QHeaderView.Interactive
         h.resizeSection(i, width)
     p.add_files([str(path)])
     app.processEvents()
     p.clear_queue()
-    assert [h.sectionSize(i) for i in range(5)] == widths
+    assert [h.sectionSize(i) for i in range(3)] == widths
 
 
 def test_time_split(ui):
