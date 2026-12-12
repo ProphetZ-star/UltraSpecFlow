@@ -20,6 +20,8 @@ import traceback
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
 from trcore import export
+from trcore.peaks import fit_peaks
+from trcore.slices import spectrum
 from trcore.fit import fit_rounds
 from trcore.globalfit import global_fit
 from trcore.io import load
@@ -35,7 +37,7 @@ DEFAULT_TEMPLATES = {
                 .add('round_average', weighting='frames', saturation='window')),   # Kerr Studio's rules
     'TRPL-默认': Recipe(name='TRPL-默认').add('select_rounds', min_correlation=0.95).add('subtract_baseline', percentile=5.0),
 }
-WHAT_TITLES = {'map': '二维图', 'kinetics': '动力学', 'spectra': '多延时光谱', 'fit': '拟合', 'components': '成分谱'}
+WHAT_TITLES = {'peaks': '光谱峰拟合', 'map': '二维图', 'kinetics': '动力学', 'spectra': '多延时光谱', 'fit': '拟合', 'components': '成分谱'}
 
 
 def _stat(path) -> list:
@@ -601,6 +603,23 @@ class Session(QObject):
             s['irf'] = read_irf(irf_file, irf_unit)
         return fit_rounds(ds, center, half_width=half, **s)
 
+    @staticmethod
+    def run_peaks(ds, settings):
+        return fit_peaks(ds, **settings)
+
+    def peak_trace(self, delay, rel_width):
+        return spectrum(self.processed(), delay, rel_width)
+
+    def export_peaks(self, result, path):
+        export.peak_table(result, self.processed(), path)
+
+    def record_peaks(self, settings, result):
+        self.entry.analysis = dict(self.entry.analysis or {})
+        self.entry.analysis['peaks'] = _plain(dict(settings=settings, data_key=self.data_key(self.entry),
+            values=result.values, stderr=result.errors, chi=result.chi, weighted=result.weighted,
+            warnings=result.warnings, actual_delay=result.delay, rows=result.rows))
+        self.dirty = True
+
     def record_fit(self, entry: Entry, settings: dict, result, key):
         """Keep a fit in memory and its settings and numbers in the project (saved with it)."""
         if 'wl_unit' not in settings:
@@ -667,7 +686,7 @@ class Session(QObject):
         if what == 'kinetics':
             return spec['params'].get('preset') or 'linlog_kinetics'
         return export.recommended_preset({'map': 'map', 'spectra': 'spectra', 'fit': 'fit',
-                                          'components': 'components'}[what], kind)
+                                          'components': 'components', 'peaks': 'peaks'}[what], kind)
 
     def build_figure(self, spec: dict, csv_dir: Path):
         """Write the CSV for one figure spec from the current data; returns the FigureJob."""
@@ -717,6 +736,14 @@ class Session(QObject):
             model = {'exp': '指数', 'stretched': '拉伸指数', 'bimolecular': '双分子'}[result.model]
             params = '，'.join(f'{k}={v:.5g}' for k, v in result.values.items())
             notes.append(f'{model}拟合（时间单位 {ds.t_unit}） · {params}')
+            stats = {}
+        elif spec['what'] == 'peaks':
+            ds = self.processed(entry=entry)
+            result = self.run_peaks(ds, p)
+            job = export.peak_job(result, ds, csv_dir, name)
+            export.peak_table(result, ds, Path(csv_dir) / f'{name}_峰参数.csv')
+            notes.append(f"延时 {result.delay:g} ps · {result.rows} 行 · {p['n']} 个峰")
+            notes.extend(result.warnings)
             stats = {}
         elif spec['what'] == 'components':
             ds = self.processed(skip=('svd_denoise',) if p.get('skip_svd', True) else (), entry=entry)
