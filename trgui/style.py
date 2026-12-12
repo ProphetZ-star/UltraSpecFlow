@@ -29,6 +29,15 @@ QMainWindow, #canvas {{ background: {CANVAS}; }}
 #topbar {{ background: #ffffff; border-bottom: 1px solid {LINE}; }}
 #sidebar, #rightpanel {{ background: #ffffff; }}
 #sidebar {{ border-right: 1px solid {LINE}; }}
+#sidebarHeader {{ background: #f0f4fa; border-bottom: 1px solid #dce5f1; min-height: 36px; }}
+#sidebarMark {{ background: {ACCENT}; border-radius: 1px; }}
+#sidebarTitle {{ font-size: 10pt; font-weight: 700; color: #233b5b; }}
+#sidebarHint {{ color: #64748b; font-size: 8.5pt; padding: 1px 3px; }}
+#sidebarHeader QToolButton {{ color: {ACCENT_DARK}; padding: 3px 17px 3px 6px; font-size: 8.5pt; }}
+#sidebarHeader QToolButton:hover {{ background: #dfe9f8; }}
+#sidebarHeader QToolButton:disabled {{ color: {TEXT_3}; }}
+#sidebarHeader QToolButton::menu-indicator {{ image: url({ICONS}/down.svg); width: 9px; height: 6px;
+                                            subcontrol-position: right center; right: 4px; }}
 #rightpanel {{ border-left: 1px solid {LINE}; }}
 #panelfoot {{ border-top: 1px solid {LINE}; background: #ffffff; }}
 #card {{ background: #ffffff; border: 1px solid {LINE}; border-radius: 8px; }}
