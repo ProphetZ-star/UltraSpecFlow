@@ -229,25 +229,47 @@ class Chip(QFrame):
         lay.addWidget(dot); lay.addWidget(txt); lay.addWidget(x)
 
 
-class ChipBar(QWidget):
+class PinLegend(QScrollArea):
+    """A compact, scrollable in-plot key. Each chip operates on the original pin index."""
     toggled = Signal(float)
     removed = Signal(float)
 
-    def __init__(self, empty_text: str = ''):
-        super().__init__()
-        self.lay = QHBoxLayout(self); self.lay.setContentsMargins(8, 2, 8, 4); self.lay.setSpacing(5)
-        self.empty_text = empty_text
+    def __init__(self, plot):
+        super().__init__(plot.viewport())
+        self.plot = plot
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.setStyleSheet('QScrollArea {border:0; background:rgba(255,255,255,220)}')
+        body = QWidget()
+        body.setStyleSheet('background:transparent')
+        self.setWidget(body)
+        self.lay = QVBoxLayout(body)
+        self.lay.setContentsMargins(2, 1, 2, 1)
+        self.lay.setSpacing(1)
+        self.setStyleSheet(self.styleSheet() + 'QLabel, QToolButton { font-size: 8pt; }')
+        self.plot.getPlotItem().vb.sigResized.connect(self.place)
+        self.hide()
 
-    def set_pins(self, pins, unit: str, colors):
+    def place(self, *_):
+        rect = self.plot.getPlotItem().vb.sceneBoundingRect()
+        size = self.lay.sizeHint()
+        width = min(size.width() + 20, max(136, int(rect.width() * .48)))
+        height = min(size.height()+2, max(45, int(rect.height() * .48)))
+        self.setGeometry(int(rect.right()) - width - 4, int(rect.top()) + 4, width, height)
+
+    def set_pins(self, pins, unit, colors, cursor):
         clear_layout(self.lay)
-        if not pins and self.empty_text:
-            self.lay.addWidget(label(self.empty_text, 'quiet'))
+        self.lay.addWidget(label(f'┄ 光标 {fmt(cursor, 5)} {unit}', 'quiet'))
+        if not pins:
+            self.lay.addWidget(label('右键二维图钉住', 'quiet'))
         for i, (pin, v, available) in enumerate(pins):
-            text = f'{fmt(v)} {unit}' if v is not None else f'{fmt(pin["value"])} {pin["unit"]}'
+            text = f'{fmt(v, 5)} {unit}' if v is not None else f'{fmt(pin["value"])} {pin["unit"]}'
             c = Chip(i, text if available else text + '（超范围）', colors[i % len(colors)], pin['hidden'] or not available)
             c.toggled.connect(self.toggled); c.removed.connect(self.removed)
             self.lay.addWidget(c)
-        self.lay.addStretch(1)
+        self.lay.activate()
+        self.place()
+        self.show()
 
 
 # ---- step parameter form ---------------------------------------------------------------------------------------

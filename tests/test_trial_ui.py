@@ -85,3 +85,25 @@ def test_map_pins_follow_axes_and_visibility(ui):
     assert e.map.pin_lines[0].value() == pytest.approx(1239.841984 / 550)
     w.s.edit_pin('wl', 0, remove=True); app.processEvents()
     assert not e.map.pin_lines
+
+
+def test_pin_legend_actions(ui):
+    from trgui.widgets import Chip
+    from PySide6.QtWidgets import QToolButton
+    app, w, e, _ = ui
+    w.s.entry.pins.clear()
+    w.s.pin('wl', 500)
+    app.processEvents()
+    e.kin_pins.lay.itemAt(1).widget().toggled.emit(0)
+    app.processEvents()
+    assert w.s.pins_wl[0][1] and not e.map.pin_lines
+    chip = e.kin_pins.lay.itemAt(1).widget()
+    assert isinstance(chip, Chip)
+    chip.findChild(QToolButton).click()
+    app.processEvents()
+    assert not w.s.pins_wl
+    for i in range(9):
+        w.s.pin('wl', 501 + i)
+    app.processEvents()
+    app.processEvents()
+    assert e.kin_pins.verticalScrollBar().maximum() > 0

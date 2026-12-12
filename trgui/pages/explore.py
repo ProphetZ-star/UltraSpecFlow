@@ -11,7 +11,7 @@ from trcore.slices import kinetics, normalize, spectrum
 
 from .. import style
 from ..plotting import CurvePlot, MapView
-from ..widgets import Card, ChipBar, Segmented, button, field, fmt, hbox, hr, label, parse_float, sec
+from ..widgets import Card, PinLegend, Segmented, button, field, fmt, hbox, hr, label, parse_float, sec
 from .base import Page, Switch
 
 NORM = [('none', '无'), ('peak', '峰 |Z|'), ('point', '某点'), ('area', '∫|Z|')]
@@ -37,18 +37,16 @@ class ExplorePage(Page):
         self.kin_card = Card('动力学')
         self.kin_card.add_head(button('去拟合', 'small', self.to_fit))
         self.kin_btn = self.kin_card.add_head(button('加入出图 · linlog_kinetics', 'small', self.add_kinetics))
-        self.kin_pins = ChipBar('（还没有钉住的波长：在右侧“钉住此 λ”）')
+        self.kin = CurvePlot(time_axis=True); self.kin_card.add(self.kin)
+        self.kin_pins = PinLegend(self.kin)
         self.kin_pins.toggled.connect(lambda v: self.s.edit_pin('wl', v))
         self.kin_pins.removed.connect(lambda v: self.s.edit_pin('wl', v, remove=True))
-        self.kin_card.add(self.kin_pins, 0)
-        self.kin = CurvePlot(time_axis=True); self.kin_card.add(self.kin)
         self.spec_card = Card('光谱')
-        self.spec_card.add_head(button('加入出图 · spectra_lines', 'small', self.add_spectra))
-        self.spec_pins = ChipBar('（还没有钉住的延时）')
+        self.spec_card.add_head(button('加入出图', 'small', self.add_spectra))
+        self.spec = CurvePlot(time_axis=False); self.spec_card.add(self.spec)
+        self.spec_pins = PinLegend(self.spec)
         self.spec_pins.toggled.connect(lambda v: self.s.edit_pin('t', v))
         self.spec_pins.removed.connect(lambda v: self.s.edit_pin('t', v, remove=True))
-        self.spec_card.add(self.spec_pins, 0)
-        self.spec = CurvePlot(time_axis=False); self.spec_card.add(self.spec)
         lower.addWidget(self.kin_card); lower.addWidget(self.spec_card)
         content.addWidget(lower)
         content.setSizes([430, 330])
@@ -70,7 +68,7 @@ class ExplorePage(Page):
         self.cur_v_title, self.cur_v = label('值'), label('')
         p.add(hbox(self.cur_v_title, None, self.cur_v))
         p.add(hbox(button('钉住此 λ', '', lambda: self.pin('wl')), button('钉住此 t', '', lambda: self.pin('t'))))
-        p.add(label('在二维图上单击移动光标。钉住的曲线显示在下方；点标签隐藏 / 显示，× 移除。', 'quiet', wrap=True))
+        p.add(label('在二维图上单击移动光标。点图例隐藏或显示，× 移除。图例可滚动。', 'quiet', wrap=True))
         p.add(hr())
         p.add(sec('切片'))
         self.dwl = QLineEdit('2'); self.dt = QLineEdit('5')
@@ -202,8 +200,8 @@ class ExplorePage(Page):
         unit = self.ds.wl_unit
         self.kin.reset(); self.spec.reset()
         self.map.set_pins(self.s.pin_rows('wl'), self.s.pin_rows('t'))
-        self.kin_pins.set_pins(self.s.pin_rows('wl'), unit, style.PIN_COLORS)
-        self.spec_pins.set_pins(self.s.pin_rows('t'), self.ds.t_unit, style.PIN_COLORS)
+        self.kin_pins.set_pins(self.s.pin_rows('wl'), unit, style.PIN_COLORS, wl_c)
+        self.spec_pins.set_pins(self.s.pin_rows('t'), self.ds.t_unit, style.PIN_COLORS, t_c)
         problems = []
 
         def norm(x, y, at):
@@ -217,23 +215,22 @@ class ExplorePage(Page):
             if valid and not pin['hidden']:
                 k = kinetics(self.ds, w, dwl)
                 self.kin.line(k['t'], norm(k['t'], k['y'], t_c), style.PIN_COLORS[i % len(style.PIN_COLORS)], 1.5)
-        if not any(abs(w - wl_c) <= max(dwl, 1e-9) for w, _ in self.s.pins_wl):
-            k = kinetics(self.ds, wl_c, dwl)
-            self.kin.line(k['t'], norm(k['t'], k['y'], t_c), style.TEXT, 1.0, dash=True)
+        k = kinetics(self.ds, wl_c, dwl)
+        self.kin.line(k['t'], norm(k['t'], k['y'], t_c), style.TEXT, 1.0, dash=True)
         for i, (pin, t, valid) in enumerate(self.s.pin_rows('t')):
             if valid and not pin['hidden']:
                 sp = spectrum(self.ds, t, dt)
                 self.spec.line(sp['wl'], norm(sp['wl'], sp['y'], wl_c), style.PIN_COLORS[i % len(style.PIN_COLORS)], 1.5)
-        if not any(abs(t - t_c) <= max(abs(t_c) * dt, 1e-9) for t, _ in self.s.pins_t):
-            sp = spectrum(self.ds, t_c, dt)
-            self.spec.line(sp['wl'], norm(sp['wl'], sp['y'], wl_c), style.TEXT, 1.0, dash=True)
+        sp = spectrum(self.ds, t_c, dt)
+        self.spec.line(sp['wl'], norm(sp['wl'], sp['y'], wl_c), style.TEXT, 1.0, dash=True)
         ylab = self.ds.signal.label if mode == 'none' else f'{self.ds.signal.name}（归一化）'
         self.kin.getPlotItem().getAxis('left').setLabel(ylab); self.spec.getPlotItem().getAxis('left').setLabel(ylab)
         self.kin.getPlotItem().getAxis('bottom').setLabel(f'Delay ({self.ds.t_unit})')
         self.spec.getPlotItem().getAxis('bottom').setLabel(f'λ ({unit})')
-        self.kin_card.setTitle(f'动力学 · λ ± {fmt(dwl)} {unit}' + ('（虚线：光标）'))
-        self.spec_card.setTitle(f'光谱 · t ± {fmt(dt * 100)} %（虚线：光标）')
-        self.kin_btn.setText('加入出图 · ' + recommended_preset('kinetics', self.ds.kind))
+        self.kin_card.setTitle(f'动力学 · λ ± {fmt(dwl)} {unit}')
+        self.spec_card.setTitle(f'光谱 · t ± {fmt(dt * 100)} %')
+        self.kin_btn.setText('加入出图')
+        self.kin_btn.setToolTip(recommended_preset('kinetics', self.ds.kind))
         if problems:
             self.s.message.emit('归一化：' + problems[0])
         self._cursor_ui()
