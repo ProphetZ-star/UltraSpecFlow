@@ -66,8 +66,10 @@ QToolButton:hover {{ background: {FIELD}; }}
 #tabs QPushButton:checked {{ color: {ACCENT_DARK}; font-weight: 600; border-bottom: 2px solid {ACCENT}; }}
 #tabs QPushButton:disabled {{ color: #b7bcc4; }}
 
-QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{ background: {FIELD}; border: 1px solid transparent; border-radius: 5px;
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{ background: #fafbfd; border: 1px solid #d5dce6; border-radius: 5px;
                                                  padding: 3px 6px; min-height: 18px; }}
+QLineEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover, QComboBox:hover {{ border-color: #9cacc1; }}
+QSpinBox QLineEdit, QDoubleSpinBox QLineEdit {{ border: 0; background: transparent; padding: 0; }}
 QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {{ border-color: {ACCENT}; background: #ffffff; }}
 QLineEdit:disabled {{ color: {TEXT_3}; }}
 QLineEdit[invalid="true"] {{ border-color: {BAD}; background: {BAD_TINT}; }}
@@ -81,7 +83,21 @@ QTableWidget::item:selected {{ background: {ACCENT_TINT}; color: {TEXT}; }}
 QHeaderView::section {{ background: #f6f7f9; color: {TEXT_2}; font-weight: 600; font-size: 8.5pt; border: 0;
                         border-bottom: 1px solid {LINE}; padding: 4px 6px; }}
 QScrollArea {{ border: 0; background: transparent; }}
+QToolButton#paneSwitch {{ color: {TEXT_2}; background: #f5f7fa; border: 1px solid {LINE}; padding: 4px 8px; }}
+QToolButton#paneSwitch:checked {{ color: {ACCENT_DARK}; background: {ACCENT_TINT}; border-color: #ccdffb; }}
+QToolButton#paneSwitch:hover {{ border-color: {ACCENT}; }}
+QScrollBar {{ background: transparent; border: 0; margin: 0; }}
+QScrollBar:vertical {{ width: 9px; }}
+QScrollBar:horizontal {{ height: 9px; }}
+QScrollBar::handle {{ background: #c3ceda; border-radius: 3px; margin: 1px; }}
+QScrollBar::handle:vertical {{ min-height: 28px; }}
+QScrollBar::handle:horizontal {{ min-width: 28px; }}
+QScrollBar::handle:hover {{ background: #889bb3; }}
+QScrollBar::handle:pressed {{ background: #587aa8; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; border: 0; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 QSplitter::handle {{ background: transparent; }}
+QSplitter::handle:hover, QSplitter::handle:pressed {{ background: #adc8ed; }}
 QSplitter::handle:vertical {{ height: 6px; image: none; }}
 QStatusBar {{ background: #ffffff; border-top: 1px solid {LINE}; }}
 QStatusBar QLabel {{ color: {TEXT_2}; font-size: 8.5pt; }}
@@ -96,12 +112,12 @@ QCheckBox::indicator:checked, QTreeView::indicator:checked, QTableView::indicato
     background: {ACCENT}; border-color: {ACCENT}; image: url({ICONS}/check.svg); }}
 QCheckBox::indicator:disabled, QTreeView::indicator:disabled {{ background: #eceef1; border-color: #d5d9e0; }}
 QCheckBox::indicator:checked:disabled {{ background: #9db5d8; border-color: #9db5d8; }}
-QSpinBox::up-button, QSpinBox::down-button {{ subcontrol-origin: border; width: 16px; border: 0; background: transparent; }}
-QSpinBox::up-button {{ subcontrol-position: top right; }}
-QSpinBox::down-button {{ subcontrol-position: bottom right; }}
-QSpinBox::up-button:hover, QSpinBox::down-button:hover {{ background: #e3e6ea; }}
-QSpinBox::up-arrow {{ image: url({ICONS}/up.svg); width: 9px; height: 6px; }}
-QSpinBox::down-arrow {{ image: url({ICONS}/down.svg); width: 9px; height: 6px; }}
+QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{ subcontrol-origin: border; width: 16px; border: 0; background: transparent; }}
+QSpinBox::up-button, QDoubleSpinBox::up-button {{ subcontrol-position: top right; }}
+QSpinBox::down-button, QDoubleSpinBox::down-button {{ subcontrol-position: bottom right; }}
+QSpinBox::up-button:hover, QSpinBox::down-button:hover, QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover {{ background: #e3e6ea; }}
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{ image: url({ICONS}/up.svg); width: 9px; height: 6px; }}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ image: url({ICONS}/down.svg); width: 9px; height: 6px; }}
 QComboBox::drop-down {{ border: 0; width: 18px; }}
 QComboBox::down-arrow {{ image: url({ICONS}/down.svg); width: 9px; height: 6px; }}
 """

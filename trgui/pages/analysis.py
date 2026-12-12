@@ -11,10 +11,11 @@ from PySide6.QtWidgets import (QHBoxLayout, QHeaderView, QLineEdit, QSpinBox, QS
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from trcore.globalfit import svd
+from trcore.model import Signal
 
 from .. import style
 from ..log_text import log_text
-from ..plotting import CurvePlot, MapView, styled_plot
+from ..plotting import spectral_title, CurvePlot, MapView, styled_plot
 from ..widgets import (Card, Segmented, button, checkbox, field, fmt, hbox, hr, label, parse_float, parse_floats, sec)
 from .base import Page, Switch
 
@@ -49,7 +50,7 @@ class AnalysisPage(Page):
         self.p_resid = MapView()
         svdw = QWidget(); sl = QHBoxLayout(svdw); sl.setContentsMargins(0, 0, 0, 0); sl.setSpacing(4)
         self.p_s = pg.PlotWidget(); styled_plot(self.p_s.getPlotItem(), '分量', 'log₁₀ 奇异值')
-        self.p_u = CurvePlot(time_axis=True, x_title='Delay (ps)', y_title='时间向量 u')
+        self.p_u = CurvePlot(time_axis=True, x_title='延时 (ps)', y_title='时间向量 u')
         self.p_v = CurvePlot(time_axis=False, y_title='光谱向量 v')
         sl.addWidget(self.p_s, 2); sl.addWidget(self.p_u, 3); sl.addWidget(self.p_v, 3)
         for w in (self.p_spec, self.p_conc, self.p_resid, svdw):
@@ -97,9 +98,9 @@ class AnalysisPage(Page):
         p.add(hr())
         p.add(sec('仪器响应与时间'))
         self.fwhm = QLineEdit('0.1'); self.fit_fwhm = checkbox('拟合 FWHM')
-        p.add(hbox(field('FWHM (ps)', self.fwhm), self.fit_fwhm))
+        p.add(field('FWHM (ps)', hbox(self.fwhm, self.fit_fwhm)))
         self.t0 = QLineEdit('0'); self.fit_t0 = checkbox('拟合 t₀', True)
-        p.add(hbox(field('t₀ (ps)', self.t0), self.fit_t0))
+        p.add(field('t₀ (ps)', hbox(self.t0, self.fit_t0)))
         self.t_lo = QLineEdit(); self.t_hi = QLineEdit()
         self.t_lo.setPlaceholderText('最早'); self.t_hi.setPlaceholderText('最晚')
         p.add(hbox(field('拟合起 (ps)', self.t_lo), field('拟合止 (ps)', self.t_hi)))
@@ -113,7 +114,8 @@ class AnalysisPage(Page):
         self.error = p.add(label('', 'bad', wrap=True)); self.error.hide()
         p.end()
         self.go = button('运行全局分析', 'primary', self.run)
-        self.fig_btn = button('加入出图 · component_spectra', '', self.add_figure)
+        self.fig_btn = button('加入出图 · 成分谱', '', self.add_figure)
+        self.go.setToolTip('Ctrl+Enter')
         p.add_foot(self.go); p.add_foot(self.fig_btn)
 
     # ---- settings ---------------------------------------------------------------------------------------------
@@ -213,22 +215,22 @@ class AnalysisPage(Page):
             self.p_spec.getPlotItem().addLegend(offset=(-10, 10), frame=False)
             for i, sp in enumerate(spectra):
                 self.p_spec.line(r.wl, sp, colors[i % len(colors)], 1.8, name=labels[i])
-            self.p_spec.getPlotItem().getAxis('bottom').setLabel(f'λ ({ds.wl_unit})')
+            self.p_spec.getPlotItem().getAxis('bottom').setLabel(spectral_title(ds.wl_unit))
             self.p_spec.getPlotItem().getAxis('left').setLabel(f'{kind} ({ds.signal.unit})')
-            self.view_card.setTitle(f'{kind} · {r.model}{note}')
+            self.view_card.setTitle(f'{kind} · {"顺序" if r.model == "sequential" else "平行"}模型{note}')
         elif which == 'conc':
             self.p_conc.reset()
             self.p_conc.getPlotItem().addLegend(offset=(-10, 10), frame=False)
             for i in range(r.concentrations.shape[1]):
                 self.p_conc.line(r.t - r.t0, r.concentrations[:, i], colors[i % len(colors)], 1.8, name=labels[i])
-            self.p_conc.getPlotItem().getAxis('bottom').setLabel(f'Delay − t₀ ({ds.t_unit})')
+            self.p_conc.getPlotItem().getAxis('bottom').setLabel(f'延时 − t₀ ({ds.t_unit})')
             self.p_conc.getPlotItem().getAxis('left').setLabel('浓度（归一化）')
             self.view_card.setTitle(f'浓度 · {"顺序" if r.model == "sequential" else "平行"}模型{note}')
         else:
             view = SimpleNamespace(t=r.t, wl=r.wl, z=r.residual, kind='TA', wl_unit=ds.wl_unit, t_unit=ds.t_unit,
-                                   signal=SimpleNamespace(label=f'残差 ({ds.signal.unit})'))
+                                   signal=Signal('残差', ds.signal.unit))
             self.p_resid.set_data(view)
-            self.view_card.setTitle(f'残差图 · rms {fmt(r.rms, 3)}（各列物理时间，未按啁啾对齐）{note}')
+            self.view_card.setTitle(f'均方根残差 {fmt(r.rms, 3)}（各列物理时间，未按啁啾对齐）{note}')
 
     def _draw_svd(self, ds):
         self.p_s.clear(); self.p_u.reset(); self.p_v.reset()
@@ -244,7 +246,7 @@ class AnalysisPage(Page):
             c = style.PIN_COLORS[i % len(style.PIN_COLORS)]
             self.p_u.line(d['t'], d['u'][:, i] * d['s'][i], c, 1.4)
             self.p_v.line(d['wl'], d['v'][i], c, 1.4)
-        self.p_v.getPlotItem().getAxis('bottom').setLabel(f'λ ({ds.wl_unit})')
+        self.p_v.getPlotItem().getAxis('bottom').setLabel(spectral_title(ds.wl_unit))
         self.view_card.setTitle(f'SVD · 前 {d["u"].shape[1]} 个分量（u 已乘奇异值）· {d["rows"].sum()} 行 × {d["cols"].sum()} 列 · 覆盖 {d["coverage"]:.1%}')
 
     @staticmethod
@@ -275,7 +277,7 @@ class AnalysisPage(Page):
             spread = np.ptp([row['taus'] for row in trials], axis=0)
             extra += ' · 寿命极差 (ps) ' + ', '.join(fmt(v, 3) for v in spread)
             extra += ' · 各起点残差平方和 ' + ', '.join(fmt(row['rss'], 4) for row in trials)
-        self.stats.setText(f't₀ = {fmt(r.t0, 4)} · FWHM = {fmt(r.fwhm, 3)} · rms {fmt(r.rms, 3)} · '
+        self.stats.setText(f't₀ = {fmt(r.t0, 4)} · FWHM = {fmt(r.fwhm, 3)} · 均方根残差 {fmt(r.rms, 3)} · '
                            f'{r.points_used} 点 · {r.rows.sum()} 行 / {r.cols_used} 列 · 覆盖 {r.coverage:.1%}{extra}')
         self.warn.setText('\n'.join('⚠ ' + log_text(w) for w in r.warnings)); self.warn.setVisible(bool(r.warnings))
 

@@ -16,7 +16,7 @@ from trcore.slices import spectrum
 from trcore.steps import STAGE_TITLES, STEPS, chirp_curve, estimate_chirp, fit_chirp, round_correlation
 
 from .. import style
-from ..plotting import CurvePlot, MapView, styled_plot
+from ..plotting import spectral_title, CurvePlot, MapView, styled_plot
 from ..widgets import (Card, ParamForm, STEP_HINTS, Segmented, button, field, fmt, hbox, hr, label, parse_float, sec)
 from ..log_text import log_text
 from .base import Page, Switch
@@ -89,7 +89,7 @@ class PrePage(Page):
         self.scope.changed.connect(self.s.set_scope)
         p.add(self.scope)
         self.scope_note = p.add(label('', 'quiet', wrap=True))
-        p.add(hr())
+        self.scope_rule = p.add(hr())
         self.param_title = p.add(sec('步骤参数'))
         self.form = ParamForm(); p.add(self.form)
         self.error = p.add(label('', 'bad', wrap=True)); self.error.hide()
@@ -108,11 +108,26 @@ class PrePage(Page):
         self.diag = p.add(label('', 'lbl', wrap=True))
         p.end()
         self.reset_btn = button('清除覆盖', '', self.reset)
-        self.apply_btn = button('应用', 'primary', self.apply)
+        self.apply_btn = button('应用', 'primary', self.apply, '应用当前参数  Ctrl+Enter')
+        self.form.edited.connect(self.mark_pending)
         p.add_foot(hbox(self.reset_btn, self.apply_btn))
         self.remove_btn = p.add_foot(button('从处理链移除这一步', 'link', self.remove))
 
     # ---- state ------------------------------------------------------------------------------------------------
+    def sync_scope(self, *_):
+        show = (self.s.entry is not None and self.s.follows_template()
+                and self.win.sidebar.isHidden())
+        for widget in (self.scope_title, self.scope, self.scope_note, self.scope_rule):
+            widget.setVisible(show)
+
+    def mark_pending(self):
+        try:
+            changed = self.form.values() != self._initial_form
+        except ValueError:
+            changed = True
+        self.apply_btn.setText('应用 *' if changed else '应用')
+        self.param_title.setText(f'步骤参数 · {STEPS[self.step].title}' + ('（未应用）' if changed else ''))
+
     def select_step(self, step):
         if step != self.step:
             self.chirp_pts = self.chirp_keep = None
@@ -137,8 +152,9 @@ class PrePage(Page):
         if self.step not in steps:
             self.step = steps[0] if steps else None
         follows = self.s.follows_template()
-        for w in (self.scope_title, self.scope, self.scope_note):
-            w.setVisible(follows)
+        self.sync_scope()
+        self.win.sidebar.highlight(self.step)
+        self.apply_btn.setText('应用')
         self.scope.setValue(self.s.scope)
         e = self.s.entry
         if follows:
@@ -146,6 +162,7 @@ class PrePage(Page):
                                     if self.s.scope == 'template' else
                                     '只对这份数据成立的改动（剔除某一轮、手放的 t₀ 点）存为覆盖，优先于模板。')
         if self.step is None:
+            self.param_title.setText('步骤参数')
             self.h_stage.setText(''); self.h_title.setText('处理链是空的'); self.h_hint.setText('用左侧“添加步骤”。')
             self.form.build('', {}, placeholder='处理链里还没有步骤，没有可编辑的参数。'); self.diag.setText('')
             self.apply_btn.setEnabled(False); self.reset_btn.setEnabled(False); self.remove_btn.setEnabled(False)
@@ -158,6 +175,10 @@ class PrePage(Page):
                                                             and self.s.template_entry(self.step)) else None
         raw = self.s.raw()
         self.form.build(self.step, values, tpl, raw.wl_unit)
+        try:
+            self._initial_form = self.form.values()
+        except ValueError:
+            self._initial_form = None
         self.param_title.setText(f'步骤参数 · {st.title}')
         self.error.hide()
         self.apply_btn.setEnabled(True)
@@ -225,7 +246,7 @@ class PrePage(Page):
         for d, color, width in ((self.before, '#9aa3af', 1.2), (self.after, style.ACCENT, 1.6)):
             sp = spectrum(d, t)
             self.g_spec.line(sp['wl'], sp['y'], color, width)
-        self.g_spec.getPlotItem().getAxis('bottom').setLabel(f'λ ({self.after.wl_unit})')
+        self.g_spec.getPlotItem().getAxis('bottom').setLabel(spectral_title(self.after.wl_unit))
         self.g_spec.getPlotItem().getAxis('left').setLabel(self.after.signal.label)
         self.s_card.setTitle(f'光谱 · {fmt(t, 3)} ps，处理前（灰）与处理后（蓝）')
 
@@ -311,6 +332,8 @@ class PrePage(Page):
             self.error.setText(str(exc)); self.error.show(); return
         try:
             self.s.set_params(self.step, values)
+            self._initial_form = values
+            self.mark_pending()
         except Exception as exc:
             self.error.setText(f'没有应用：{exc}'); self.error.show()
 

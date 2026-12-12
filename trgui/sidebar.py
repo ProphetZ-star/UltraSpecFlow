@@ -76,7 +76,7 @@ class Sidebar(QFrame):
         super().__init__()
         self.s = session
         self.setObjectName('sidebar')
-        self.setFixedWidth(272)
+        self.setMinimumWidth(212)
         lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(0)
         split = QSplitter(Qt.Vertical); split.setChildrenCollapsible(False)
         lay.addWidget(split)
@@ -94,7 +94,7 @@ class Sidebar(QFrame):
         head = QHBoxLayout(); head.setSpacing(4)
         head.addWidget(sec('处理链')); head.addStretch(1)
         self.add_btn = QToolButton(); self.add_btn.setText('＋ 添加步骤'); self.add_btn.setPopupMode(QToolButton.InstantPopup)
-        self.add_btn.setStyleSheet(f'QToolButton {{ color: {style.ACCENT}; }}')
+        self.add_btn.setStyleSheet(f'QToolButton {{ color: {style.ACCENT}; padding-right: 16px; }}')
         self.add_menu = QMenu(self); self.add_btn.setMenu(self.add_menu)
         self.add_menu.aboutToShow.connect(self._fill_add_menu)
         head.addWidget(self.add_btn)
@@ -233,6 +233,14 @@ class Sidebar(QFrame):
             it = QTreeWidgetItem(['（空的处理链：用“添加步骤”）', '']); it.setFlags(Qt.NoItemFlags)
             self.tree.addTopLevelItem(it)
         self._filling = False
+
+    def highlight(self, name):
+        for i in range(self.tree.topLevelItemCount()):
+            item = self.tree.topLevelItem(i)
+            if name and item.data(0, Qt.UserRole) == name:
+                self.tree.setCurrentItem(item)
+                return
+        self.tree.clearSelection()
 
     def _checked(self, item, col):
         if self._filling or col != 0:

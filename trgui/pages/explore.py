@@ -10,8 +10,8 @@ from trcore.model import nearest
 from trcore.slices import kinetics, normalize, spectrum
 
 from .. import style
-from ..plotting import CurvePlot, MapView
-from ..widgets import Card, PinLegend, Segmented, button, field, fmt, hbox, hr, label, parse_float, sec
+from ..plotting import spectral_name, spectral_title, CurvePlot, MapView
+from ..widgets import preset_title, Card, PinLegend, Segmented, button, field, fmt, hbox, hr, label, parse_float, sec
 from .base import Page, Switch
 
 NORM = [('none', '无'), ('peak', '峰 |Z|'), ('point', '某点'), ('area', '∫|Z|')]
@@ -40,12 +40,13 @@ class ExplorePage(Page):
         lower = QSplitter(Qt.Horizontal); lower.setChildrenCollapsible(False); lower.setHandleWidth(8)
         self.kin_card = Card('动力学')
         self.kin_card.add_head(button('去拟合', 'small', self.to_fit))
-        self.kin_btn = self.kin_card.add_head(button('加入出图 · linlog_kinetics', 'small', self.add_kinetics))
+        self.kin_btn = self.kin_card.add_head(button('加入出图', 'small', self.add_kinetics))
         self.kin = CurvePlot(time_axis=True); self.kin_card.add(self.kin)
         self.kin_pins = PinLegend(self.kin)
         self.kin_pins.toggled.connect(lambda v: self.s.edit_pin('wl', v))
         self.kin_pins.removed.connect(lambda v: self.s.edit_pin('wl', v, remove=True))
         self.spec_card = Card('光谱')
+        self.spec_card.add_head(button('去峰拟合', 'small', self.to_peaks))
         self.spec_btn = self.spec_card.add_head(button('加入出图', 'small', self.add_spectra))
         self.spec = CurvePlot(time_axis=False); self.spec_card.add(self.spec)
         self.spec_pins = PinLegend(self.spec)
@@ -85,13 +86,14 @@ class ExplorePage(Page):
         self.cur_t.editingFinished.connect(lambda: self._typed(1))
         self.cur_v_title, self.cur_v = label('值'), label('')
         p.add(hbox(self.cur_v_title, None, self.cur_v))
-        p.add(hbox(button('钉住此 λ', '', lambda: self.pin('wl')), button('钉住此 t', '', lambda: self.pin('t'))))
+        self.pin_axis = button('钉住此波长', '', lambda: self.pin('wl'))
+        p.add(hbox(self.pin_axis, button('钉住此延时', '', lambda: self.pin('t'))))
         p.add(label('在二维图上单击移动光标。点图例隐藏或显示，× 移除。图例可滚动。', 'quiet', wrap=True))
         p.add(hr())
         p.add(sec('切片'))
         self.dwl = QLineEdit('2'); self.dt = QLineEdit('5')
-        self.dwl_field = field('Δλ（±）', self.dwl)
-        p.add(hbox(self.dwl_field, field('Δt（± %）', self.dt)))
+        self.dwl_field = field('光谱轴（±）', self.dwl)
+        p.add(hbox(self.dwl_field, field('延时（± %）', self.dt)))
         for w in (self.dwl, self.dt):
             w.editingFinished.connect(self.redraw_curves)
         p.add(label('时间轴'))
@@ -143,11 +145,13 @@ class ExplorePage(Page):
         self.s.cursor = self._snap(wl, t)
         self.cur_error.hide()
         u = self.ds.wl_unit
-        self.dwl_field.findChild(type(label(''))).setText(f'Δλ（± {u}）')
+        self.axis_name = spectral_name(u)
+        self.pin_axis.setText('钉住此' + self.axis_name)
+        self.dwl_field.findChild(type(label(''))).setText(f'{self.axis_name}（± {u}）')
         self.ev_note.setText('光谱轴单位由处理链决定。要用 eV：在预处理“网格与单位”加“波长 → 能量”'
                              '，切片宽度随之按 eV 输入；该步默认不乘 λ²/hc。')
         self.map_btn.setText('加入出图 · 二维图')
-        self.map_btn.setToolTip('ta_map · ' + ('顺序色标' if self.ds.kind == 'TRPL' else '发散色标'))
+        self.map_btn.setToolTip('二维图 · ' + ('顺序色标' if self.ds.kind == 'TRPL' else '发散色标'))
         self.redraw()
 
     def _default_pins(self):
@@ -193,8 +197,8 @@ class ExplorePage(Page):
         self.map.set_cursor(wl, t)
         v = self.view
         i, j = nearest(v.t, t), nearest(v.wl, wl)
-        self.wl_label.setText(f'λ ({v.wl_unit})')
-        self.t_label.setText(f't ({v.t_unit})')
+        self.wl_label.setText(spectral_title(v.wl_unit))
+        self.t_label.setText(f'延时 ({v.t_unit})')
         self.cur_wl.setText(fmt(v.wl[j], 12)); self.cur_t.setText(fmt(v.t[i], 12))
         self.cur_v_title.setText(v.signal.name); self.cur_v.setText(f'{fmt(v.z[i, j], 4)} {v.signal.unit}')
         self.kin.set_marker(t); self.spec.set_marker(wl)
@@ -244,16 +248,18 @@ class ExplorePage(Page):
         self.spec.line(sp['wl'], norm(sp['wl'], sp['y'], wl_c), style.TEXT, 1.0, dash=True)
         ylab = self.ds.signal.label if mode == 'none' else f'{self.ds.signal.name}（归一化）'
         self.kin.getPlotItem().getAxis('left').setLabel(ylab); self.spec.getPlotItem().getAxis('left').setLabel(ylab)
-        self.kin.getPlotItem().getAxis('bottom').setLabel(f'Delay ({self.ds.t_unit})')
-        self.spec.getPlotItem().getAxis('bottom').setLabel(f'λ ({unit})')
-        self.kin_card.setTitle(f'动力学 · λ ± {fmt(dwl)} {unit}')
-        self.spec_card.setTitle(f'光谱 · t ± {fmt(dt * 100)} %')
+        self.kin.getPlotItem().getAxis('bottom').setLabel(f'延时 ({self.ds.t_unit})')
+        self.spec.getPlotItem().getAxis('bottom').setLabel(spectral_title(unit))
+        self.kin_card.setTitle(f'动力学 ±{fmt(dwl)} {unit}')
+        self.spec_card.setTitle(f'光谱 ±{fmt(dt * 100)}%')
+        self.kin_card.title.setToolTip(f'动力学 · {self.axis_name}切片半宽 {fmt(dwl)} {unit}')
+        self.spec_card.title.setToolTip(f'光谱 · 延时切片半宽 {fmt(dt * 100)}%')
         for btn, axis, name, what in ((self.kin_btn, 'wl', '动力学', 'kinetics'),
                                       (self.spec_btn, 't', '光谱', 'spectra')):
             values, cursor = self._export_values(axis)
-            btn.setText(f'加入出图 · {len(values)} 条{name}')
+            btn.setText(f'出图＋{len(values)} 条{name}')
             source = '当前光标' if cursor else '可见钉点'
-            btn.setToolTip(f'{source} · {recommended_preset(what, self.ds.kind)}')
+            btn.setToolTip(f'加入出图 · {source} · {preset_title(recommended_preset(what, self.ds.kind))}')
         if problems:
             self.s.message.emit('归一化：' + problems[0])
         self._cursor_ui()
@@ -289,7 +295,7 @@ class ExplorePage(Page):
         if self.ds is None:
             return
         wl, t = self._snap(point.x(), float(self.map.scale.inv(point.y())))
-        for key, symbol, value, unit in [('wl', 'λ', wl, self.ds.wl_unit), ('t', 't', t, self.ds.t_unit)]:
+        for key, symbol, value, unit in [('wl', self.axis_name, wl, self.ds.wl_unit), ('t', '延时', t, self.ds.t_unit)]:
             title = f'{symbol} · {value:.6g} {unit}'
             menu.addAction('钉住此 ' + title, lambda checked=False, a=key, v=value: self.s.pin(a, v))
             for i, (_, pos, valid) in enumerate(self.s.pin_rows(key)):
@@ -303,6 +309,23 @@ class ExplorePage(Page):
             self.s.pin('wl', float(self.view.wl[nearest(self.view.wl, wl)]))
         else:
             self.s.pin('t', float(self.view.t[nearest(self.view.t, t)]))
+
+    def to_peaks(self):
+        fit = self.win.pages['fit']
+        self.s.fit_center = None
+        fit.mode.setValue('peaks')
+        fit.stale = True
+        self.win.show_page('fit')
+        peak = fit.peak
+        if peak.entry is self.s.entry:
+            peak.loading = True
+            try:
+                peak.delay.setText(str(float(self.s.cursor[1])))
+                peak.width.setText(f'{100*self._widths()[1]:.12g}')
+            finally:
+                peak.loading = False
+            if not peak.current():
+                peak.edited()
 
     def to_fit(self):
         self.s.fit_center = (self.s.cursor[0], self._widths()[0])

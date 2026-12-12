@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QPushButton, QComboBox, QDialo
                                QTableWidget, QTableWidgetItem, QVBoxLayout)
 from ..session import (AXES, FIELDS, UNITS, DEFAULT_PATTERN, convert, display, parse_name,
                            point, suggested)
-from ..widgets import button, hbox, label, sec, set_kind
+from ..widgets import checkbox, button, hbox, label, sec, set_kind
 
 CHOICES = [('auto', '自动推荐'), ('', '不分系列')] + [(a, v[1] + '系列') for a, v in AXES.items()]
 
@@ -116,6 +116,10 @@ class MetadataDialog(QDialog):
         self.table.setColumnWidth(1, 86)
         self.table.setColumnWidth(2, 170)
         self.table.setColumnWidth(3, 125)
+        self.table.setTextElideMode(Qt.ElideMiddle)
+        self.compact = checkbox('仅显示常用和已填写的列', True)
+        self.compact.toggled.connect(self.preview)
+        outer.addWidget(self.compact)
         outer.addWidget(self.table, 1)
         self.field = QComboBox()
         for k in FIELDS:
@@ -179,6 +183,10 @@ class MetadataDialog(QDialog):
     def preview(self):
         self.nm_line.setVisible(any(r['candidates'] for r in self.rows))
         self.table.setColumnHidden(2, not any(self.hint(r) for r in self.rows))
+        for col, key in enumerate(FIELDS, 3):
+            common = key in ('sample', 'temperature_K', 'power_mW', 'polarization', 'excitation_nm')
+            filled = any(r['meta'].get(key) not in ('', None) for r in self.rows)
+            self.table.setColumnHidden(col, self.compact.isChecked() and not common and not filled)
         show_recommendation(self.choice, resolve(self.rows, "auto"))
         self.axes = resolve(self.rows, self.choice.currentData())
         self.table.blockSignals(True)

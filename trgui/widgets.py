@@ -26,6 +26,9 @@ class ElidedLabel(QLabel):
         self.setToolTip(self._full)
         self._elide()
 
+    def clear(self):
+        self.setText('')
+
     def text(self) -> str:
         return self._full
 
@@ -102,6 +105,27 @@ def field(title: str, widget: QWidget, note: str = '') -> QWidget:
         n = label(note, 'quiet'); head.addWidget(n)
     lay.addLayout(head); lay.addWidget(widget)
     return w
+
+
+def preset_title(name):
+    return {'ta_map':'二维图', 'spectra_lines':'多延时光谱', 'linlog_kinetics':'线性–对数动力学',
+            'kinetics_fit':'动力学拟合', 'decay_residuals':'衰减与残差', 'spectral_peak_fit':'光谱峰拟合',
+            'component_spectra':'成分谱', 'series_trend':'系列趋势'}.get(name, name)
+
+
+def dataset_summary(ds):
+    rounds = f'{ds.n_rounds} 轮'
+    if ds.n_rounds != len(ds.rounds_in_use):
+        rounds += f'（使用 {len(ds.rounds_in_use)} 轮）'
+    return (f'{ds.kind} · {len(ds.t)} 个延时 × {len(ds.wl)} 个光谱点 · {rounds} · '
+            f'{ds.t.min():g}…{ds.t.max():g} {ds.t_unit} · {ds.wl.min():.1f}…{ds.wl.max():.1f} {ds.wl_unit}')
+
+
+def mark_input(item):
+    from PySide6.QtGui import QColor
+    if item.flags() & Qt.ItemIsEditable:
+        item.setBackground(QColor('#f0f6ff'))
+        item.setToolTip('双击填写初值，留空时由模型估计')
 
 
 def fmt(v, digits=4) -> str:
