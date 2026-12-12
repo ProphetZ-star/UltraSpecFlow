@@ -114,7 +114,7 @@ class AnalysisPage(Page):
         self.error = p.add(label('', 'bad', wrap=True)); self.error.hide()
         p.end()
         self.go = button('运行全局分析', 'primary', self.run)
-        self.fig_btn = button('加入出图 · 成分谱', '', self.add_figure)
+        self.fig_btn = button('加入出图', '', self.add_figure, tip='成分谱')
         self.go.setToolTip('Ctrl+Enter')
         p.add_foot(self.go); p.add_foot(self.fig_btn)
 

@@ -49,7 +49,7 @@ class FitPage(Page):
         content = QSplitter(Qt.Vertical); content.setChildrenCollapsible(False); content.setHandleWidth(8)
 
         self.curve_card = Card('动力学与拟合')
-        self.fig_btn = self.curve_card.add_head(button('加入出图', 'small', self.add_figure))
+        self.fig_btn = self.curve_card.add_head(button('加入出图', 'small', self.add_figure, tip='动力学拟合与残差'))
         self.curve = CurvePlot(time_axis=True)
         self.resid = CurvePlot(time_axis=True)
         self.resid.setMinimumHeight(98)
@@ -381,7 +381,6 @@ class FitPage(Page):
             self.error.hide()
         if problem:
             self.error.setText(problem); self.error.show()
-        self.fig_btn.setText('加入出图 · 拟合与残差')
         self._fill_table(self.result)
         return refit
 

@@ -160,7 +160,6 @@ class ExplorePage(Page):
         self.dwl_field.findChild(type(label(''))).setText(f'{self.axis_name}（± {u}）')
         self.ev_note.setText('光谱轴单位由处理链决定。要用 eV：在预处理“网格与单位”加“波长 → 能量”'
                              '，切片宽度随之按 eV 输入；该步默认不乘 λ²/hc。')
-        self.map_btn.setText('加入出图 · 二维图')
         self.map_btn.setToolTip('二维图 · ' + ('顺序色标' if self.ds.kind == 'TRPL' else '发散色标'))
         self.redraw()
 
@@ -265,9 +264,8 @@ class ExplorePage(Page):
         for btn, axis, name, what in ((self.kin_btn, 'wl', '动力学', 'kinetics'),
                                       (self.spec_btn, 't', '光谱', 'spectra')):
             values, cursor = self._export_values(axis)
-            btn.setText(f'出图＋{len(values)} 条{name}')
             source = '当前光标' if cursor else '可见钉点'
-            btn.setToolTip(f'加入出图 · {source} · {preset_title(recommended_preset(what, self.ds.kind))}')
+            btn.setToolTip(f'{len(values)} 条{name} · {source} · {preset_title(recommended_preset(what, self.ds.kind))}')
         if problems:
             self.s.message.emit('归一化：' + problems[0])
         self._cursor_ui()
