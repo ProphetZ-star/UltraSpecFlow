@@ -51,7 +51,12 @@ def test_peak_fit_skips_svd_like_kinetic_fit(win, tmp_path):
     assert spec['params']['skip_svd'] is True
     s.build_figure(spec, tmp_path)
     g.skip_svd.setChecked(False)
-    assert not g.current() and np.array_equal(g.data().z, denoised.z)
+    assert g.current() and np.array_equal(g.data().z, denoised.z)
+    assert g.result.values == pytest.approx(expected)
+    g.add_figure()
+    assert s.project.figures[-1]['params']['skip_svd'] is True
+    g.run(); win.wait()
+    assert g.current() and g.batch.cfg['skip_svd'] is False
 
 
 def test_series_peaks_skip_svd(win):

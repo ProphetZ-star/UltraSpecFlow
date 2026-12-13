@@ -397,14 +397,15 @@ class Chip(QFrame):
 
 
 class PinLegend(QScrollArea):
-    """A compact, scrollable in-plot key. Each chip operates on the original pin index."""
+    """A compact, scrollable external key. Each chip operates on the original pin index."""
     toggled = Signal(float)
     removed = Signal(float)
     edited = Signal(float)
 
     def __init__(self, plot):
-        super().__init__(plot.viewport())
+        super().__init__()
         self.plot = plot
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.expanded = True
         self.setWidgetResizable(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
@@ -415,20 +416,47 @@ class PinLegend(QScrollArea):
         body.setStyleSheet('background:transparent')
         self.setWidget(body)
         body.setAutoFillBackground(False)
-        self.lay = QVBoxLayout(body)
+        self.lay = QHBoxLayout(body)
+        self.lay.setAlignment(Qt.AlignLeft)
         self.lay.setContentsMargins(2, 1, 2, 1)
         self.lay.setSpacing(1)
         self.setStyleSheet(self.styleSheet() + 'QLabel, QToolButton { font-size: 8pt; }')
-        self.plot.getPlotItem().vb.sigResized.connect(self.place)
         self.hide()
 
     def place(self, *_):
-        rect = self.plot.getPlotItem().vb.sceneBoundingRect()
-        size = self.lay.sizeHint()
-        width = min(size.width() + 20, max(136, int(rect.width() * .48)))
-        height = min(size.height()+2, max(45, int(rect.height() * .48)))
-        self.setGeometry(int(rect.right()) - width - 4, int(rect.top()) + 4, width, height)
+        self.widget().setMinimumWidth(self.lay.sizeHint().width())
+        self.setFixedHeight(self.lay.sizeHint().height() + 11)
 
+    def sync_curves(self, *_):
+        clear_layout(self.lay)
+        for curve in self.plot.listDataItems():
+            if not curve.name():
+                continue
+            pen = curve.opts.get('pen') or curve.opts.get('symbolPen')
+            if isinstance(pen, QPen):
+                pen = pen.color()
+            color = QColor(pen).name() if isinstance(pen, (str, QColor)) else style.TEXT_2
+            key = label('● ' + curve.name())
+            key.setStyleSheet(f'color:{color}; padding: 2px 6px')
+            self.lay.addWidget(key)
+            key.show()
+        self.place()
+        self.setVisible(bool(self.lay.count()) and self.expanded)
+
+
+def external_plot(plot):
+    wrapper = QWidget()
+    lay = QVBoxLayout(wrapper)
+    lay.setContentsMargins(0,0,0,0)
+    lay.setSpacing(0)
+    lay.addWidget(plot, 1)
+    strip = PinLegend(plot)
+    lay.addWidget(strip)
+    plot.legend_strip = strip
+    return wrapper
+
+
+class CursorLegend(PinLegend):
     def set_pins(self, pins, unit, colors, cursor):
         clear_layout(self.lay)
         self.lay.addWidget(label(f'┄ 光标 {fmt(cursor, 5)} {unit}', 'quiet'))

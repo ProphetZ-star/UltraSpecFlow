@@ -220,9 +220,14 @@ def _number(v) -> str:
 def plot_rows(plot: pg.PlotItem) -> list[list]:
     """What the plot shows, as CSV rows. A view can supply plot.export_rows; otherwise every visible curve
     gives an x and a y column, in the data's own units (time axes are mapped back from the display scale)."""
+    plot.vb.updateAutoRange()
     custom = getattr(plot, 'export_rows', None)
     if custom is not None:
-        return custom()
+        rows = custom()
+        if getattr(plot, 'export_x', None) is not None:
+            lo, hi = plot.vb.viewRange()[0]
+            rows = rows[:1] + [r for x, r in zip(plot.export_x, rows[1:]) if lo <= x <= hi]
+        return rows
     x_title = _axis_title(plot.getAxis('bottom')) or 'x'
     y_title = _axis_title(plot.getAxis('left')) or 'y'
     to_data = getattr(plot, 'x_from_view', None)
@@ -234,6 +239,9 @@ def plot_rows(plot: pg.PlotItem) -> list[list]:
         if x is None or y is None or len(x) == 0:
             continue
         x = np.asarray(x, float)
+        lo, hi = plot.vb.viewRange()[0]
+        keep = (x >= lo) & (x <= hi)
+        x, y = x[keep], np.asarray(y)[keep]
         if to_data is not None:
             x = np.asarray(to_data(x), float)
         name = item.name() if hasattr(item, 'name') and item.name() else f'曲线 {k}'
@@ -249,7 +257,7 @@ def export_plot_csv(plot: pg.PlotItem, parent=None):
     rows = plot_rows(plot)
     if len(rows) < 2:
         return None
-    path, _ = QFileDialog.getSaveFileName(parent, '导出当前显示数据', str(Path.home() / 'Documents' / '图表数据.csv'),
+    path, _ = QFileDialog.getSaveFileName(parent, '导出当前显示范围的数据', str(Path.home() / 'Documents' / '图表数据.csv'),
                                           'CSV (*.csv)')
     if path:
         write_rows(path, rows)
@@ -320,7 +328,7 @@ def styled_plot(plot: pg.PlotItem, x_title='', y_title='', pad_right=True):
         if plot.context_actions:
             plot.context_actions(menu, plot.vb.mapSceneToView(ev.scenePos()))
             menu.addSeparator()
-        export = menu.addAction('导出当前显示数据为 CSV…', lambda: export_plot_csv(plot, plot.getViewWidget()))
+        export = menu.addAction('导出当前显示范围的数据为 CSV…', lambda: export_plot_csv(plot, plot.getViewWidget()))
         export.setEnabled(len(plot_rows(plot)) > 1)
         menu.addAction('还原默认显示', plot.reset_view)
         menu.popup(ev.screenPos().toPoint() if hasattr(ev.screenPos(), 'toPoint') else ev.screenPos())
@@ -451,10 +459,16 @@ class MapView(QWidget):
         ds = self.ds
         if ds is None or self.default_rect is None:
             return []
-        z = np.asarray(ds.z, float)
+        (xl, xh), (yl, yh) = self.plot.vb.viewRange()
+        t = self.scale.fwd(ds.t)
+        rows = (yl <= t) & (t <= yh)
+        cols = (xl <= ds.wl) & (ds.wl <= xh)
+        if not rows.any() or not cols.any():
+            return []
+        z = ds.z[np.ix_(rows, cols)]
         corner = f'延时 ({ds.t_unit}) \\ {spectral_title(ds.wl_unit)}'
-        return ([[corner] + [_number(w) for w in ds.wl]]
-                + [[_number(t)] + [_number(v) for v in row] for t, row in zip(ds.t, z)])
+        return ([[corner] + [_number(w) for w in ds.wl[cols]]]
+                + [[_number(t)] + [_number(v) for v in row] for t, row in zip(ds.t[rows], z)])
 
     def restore_view(self):
         if self.default_rect is not None:

@@ -60,7 +60,7 @@ def test_legends_persist_without_touching_user_settings(tmp_path, monkeypatch):
             e.legend_button.click()
             app.processEvents()
             for legend in (e.kin_pins, e.spec_pins):
-                assert legend.isVisible() and legend.verticalScrollBar().maximum() > 0
+                assert legend.isVisible() and legend.horizontalScrollBar().maximum() > 0
         w.s.dirty = False
         w.close()
         w.deleteLater()

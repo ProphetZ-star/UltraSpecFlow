@@ -14,6 +14,7 @@ from trcore.globalfit import svd
 from trcore.model import Signal
 
 from .. import style
+from ..widgets import NumberEdit, external_plot
 from ..log_text import log_text
 from ..plotting import spectral_title, CurvePlot, MapView, styled_plot
 from ..widgets import (Card, Segmented, button, checkbox, field, fit_checkbox, fmt, hbox, hr, label, parse_float, parse_floats, sec)
@@ -30,6 +31,9 @@ class AnalysisPage(Page):
         self._entry_seen = None
         self.result = None
         self.result_key = None
+        self.drafts = {}
+        self.s.entriesChanged.connect(self.prune_drafts)
+        self.loading = False
         outer = QVBoxLayout(self.center); outer.setContentsMargins(4, 8, 4, 8); outer.setSpacing(8)
         content = QWidget(); lay = QVBoxLayout(content); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(8)
         self.sub = Segmented([('global', '全局分析'), ('series', '系列汇总')], 'global')
@@ -53,7 +57,7 @@ class AnalysisPage(Page):
         self.p_u = CurvePlot(time_axis=True, x_title='延时 (ps)', y_title='时间向量 u')
         self.p_v = CurvePlot(time_axis=False, y_title='光谱向量 v')
         sl.addWidget(self.p_s, 2); sl.addWidget(self.p_u, 3); sl.addWidget(self.p_v, 3)
-        for w in (self.p_spec, self.p_conc, self.p_resid, svdw):
+        for w in (external_plot(self.p_spec), external_plot(self.p_conc), self.p_resid, svdw):
             self.views.addWidget(w)
         self.view_card.add(self.views)
         g.addWidget(self.view_card)
@@ -97,11 +101,11 @@ class AnalysisPage(Page):
                     '低阶多项式，处理链里没做啁啾时才需要。', 'quiet', wrap=True))
         p.add(hr())
         p.add(sec('仪器响应与时间'))
-        self.fwhm = QLineEdit('0.1'); self.fit_fwhm = fit_checkbox('FWHM')
+        self.fwhm = NumberEdit('0.1'); self.fit_fwhm = fit_checkbox('FWHM')
         p.add(field('FWHM (ps)', hbox(self.fwhm, self.fit_fwhm)))
-        self.t0 = QLineEdit('0'); self.fit_t0 = fit_checkbox('t₀', True)
+        self.t0 = NumberEdit('0'); self.fit_t0 = fit_checkbox('t₀', True)
         p.add(field('t₀ (ps)', hbox(self.t0, self.fit_t0)))
-        self.t_lo = QLineEdit(); self.t_hi = QLineEdit()
+        self.t_lo = NumberEdit(); self.t_hi = NumberEdit()
         self.t_lo.setPlaceholderText('最早'); self.t_hi.setPlaceholderText('最晚')
         p.add(hbox(field('拟合起 (ps)', self.t_lo), field('拟合止 (ps)', self.t_hi)))
         self.skip_svd = checkbox('跳过 SVD 降噪步骤（推荐）', True)
@@ -112,9 +116,19 @@ class AnalysisPage(Page):
         self.tscale.changed.connect(self.draw)
         p.add(self.tscale)
         self.error = p.add(label('', 'bad', wrap=True)); self.error.hide()
-        p.end()
         self.go = button('运行全局分析', 'primary', self.run)
         self.fig_btn = button('加入出图', '', self.add_figure, tip='成分谱')
+        self.pending = p.add(label('', 'quiet', wrap=True))
+        self.pending.hide()
+        p.end()
+        self.fig_btn.setEnabled(False)
+        for box in (self.fwhm, self.t0, self.taus, self.t_lo, self.t_hi):
+            box.textChanged.connect(self.changed)
+        for box in (self.k, self.refine):
+            box.valueChanged.connect(self.changed)
+        self.model.changed.connect(self.changed)
+        for box in (self.multistart, self.fit_fwhm, self.fit_t0, self.skip_svd, self.infinite):
+            box.toggled.connect(self.changed)
         self.go.setToolTip('Ctrl+Enter')
         p.add_foot(self.go); p.add_foot(self.fig_btn)
 
@@ -140,12 +154,12 @@ class AnalysisPage(Page):
     def apply_settings(self, s):
         self.multistart.setChecked(s.get('starts', 1) > 1)
         self.k.setValue(s.get('k', 2)); self.model.setValue(s.get('model', 'parallel'))
-        self.fwhm.setText(fmt(s.get('fwhm', 0.1))); self.fit_fwhm.setChecked(bool(s.get('fit_fwhm')))
-        self.t0.setText(fmt(s.get('t0', 0))); self.fit_t0.setChecked(bool(s.get('fit_t0', True)))
+        self.fwhm.setText(s.get('fwhm', 0.1)); self.fit_fwhm.setChecked(bool(s.get('fit_fwhm')))
+        self.t0.setText(s.get('t0', 0)); self.fit_t0.setChecked(bool(s.get('fit_t0', True)))
         self.infinite.setChecked(bool(s.get('infinite_last'))); self.refine.setValue(int(s.get('refine_chirp', 0)))
-        self.taus.setText(', '.join(fmt(t) for t in s.get('taus') or []))
+        self.taus.setText(', '.join(str(t) for t in s.get('taus') or []))
         tr = s.get('t_range') or [None, None]
-        self.t_lo.setText(fmt(tr[0])); self.t_hi.setText(fmt(tr[1]))
+        self.t_lo.setText(tr[0]); self.t_hi.setText(tr[1])
         self.skip_svd.setChecked(bool(s.get('skip_svd', True)))
 
     def _key(self):
@@ -156,6 +170,42 @@ class AnalysisPage(Page):
         return (self.s.data_key(self.s.entry), repr(sorted(s.items())))
 
     # ---- refresh / draw ---------------------------------------------------------------------------------------
+    def prune_drafts(self):
+        live = {id(e) for e in self.s.entries}
+        self.drafts = {k:v for k,v in self.drafts.items() if k in live}
+
+    def changed(self, *_):
+        if self.loading or self.s.entry is None or self._entry_seen is not self.s.entry:
+            return
+        try:
+            self.drafts[id(self.s.entry)] = (self.s.entry, self.settings())
+        except ValueError:
+            pass
+        self.pending.setText('参数已修改，当前显示上次拟合结果')
+        self.pending.setVisible(self.result is not None and self.result_key != self._key())
+
+    def seed(self, e):
+        selected = self.s.fits.get(id(e))
+        if selected and selected[2] and selected[2][1] == self.s.data_key(e,selected[0]):
+            cfg, vals = selected[0], selected[1].values
+        else:
+            rec = next((r for r in reversed(self.s.history(e,'fit'))
+                        if r.get('data_key') == self.s.data_key(e)
+                        and (not r.get('input_key') or r['input_key'] == self.s.data_key(e,r['settings']))), None)
+            if not rec:
+                return {}
+            cfg, vals = rec['settings'], rec['values']
+        out = {}
+        if cfg.get('model','exp') == 'exp':
+            taus = [vals.get(f'tau{i+1}') for i in range(cfg.get('n',2))]
+            if taus and all(t and t > 0 and np.isfinite(t) for t in taus):
+                out.update(k=len(taus), taus=sorted(taus))
+        for k in ('t0','fwhm'):
+            v = vals.get(k, cfg.get(k))
+            if v is not None and np.isfinite(v) and (k=='t0' or (not cfg.get('irf_file') and v>0)):
+                out[k] = v
+        return out
+
     def refresh(self):
         has = self.s.entry is not None
         self.switch.show_content(has)
@@ -169,25 +219,41 @@ class AnalysisPage(Page):
             self.series.refresh()
             return
         e = self.s.entry
-        if self._entry_seen is not e:
+        saved = self.s.globals.get(id(e))
+        if self._entry_seen is not e or (id(e) not in self.drafts and not (e.analysis or {}).get('global')):
+            switched = self._entry_seen is not e
             self._entry_seen = e
-            saved = self.s.globals.get(id(e))
-            if saved:
-                self.apply_settings(saved[0]); self.result, self.result_key = saved[1], saved[2]
-                self.view.setValue('spectra')
-            else:
-                self.result = None; self.view.setValue('svd')
-                stored = (e.analysis or {}).get('global')
-                if stored and stored.get('settings'):      # a reopened project: settings back, run again to see it
-                    self.apply_settings(stored['settings'])
-                    taus = ', '.join(fmt(t, 3) for t in stored.get('taus') or [])
-                    self.s.message.emit(f'上次全局分析（{stored.get("when", "")}）：τ = {taus}；点“运行”重新计算')
+            self.loading = True
+            stored = ((e.analysis or {}).get('global') or {}).get('settings')
+            draft = self.drafts.get(id(e))
+            self.apply_settings(draft[1] if draft and draft[0] is e else stored or self.seed(e))
+            self.loading = False
+            if switched:
+                self.view.setValue('spectra' if saved else 'svd')
+        if saved and saved[2][0] == self.s.data_key(e):
+            self.result, self.result_key = saved[1:]
+        else:
+            self.result = self.result_key = None
+            self.p_resid.set_data(None)
+            self.p_spec.reset(); self.p_conc.reset()
+        self.fig_btn.setEnabled(self.result is not None)
+        self.pending.setVisible(self.result is not None and self.result_key != self._key())
+        self.pending.setText('参数已修改，当前显示上次拟合结果')
         self.draw()
 
     def draw(self, *_):
         if self.s.entry is None:
             return
-        ds = self.s.fit_dataset(self.skip_svd.isChecked())
+        saved = self.s.globals.get(id(self.s.entry))
+        if self.result is not None and (not self.result_key or self.result_key[0] != self.s.data_key(self.s.entry)):
+            self.result = self.result_key = None
+            self.fig_btn.setEnabled(False)
+            self.pending.hide()
+            self.p_spec.reset()
+            self.p_conc.reset()
+            self.p_resid.set_data(None)
+        skip = saved[0]['skip_svd'] if saved and self.result is not None and self.view.value() != 'svd' else self.skip_svd.isChecked()
+        ds = self.s.fit_dataset(skip)
         mode = self.tscale.value()
         for p in (self.p_conc, self.p_u):
             p.set_scale(mode)
@@ -195,7 +261,6 @@ class AnalysisPage(Page):
         which = self.view.value()
         self.views.setCurrentIndex(['spectra', 'conc', 'resid', 'svd'].index(which))
         r = self.result
-        stale = r is not None and self.result_key != self._key()
         self._fill_taus(r, ds)
         if which == 'svd':
             self._draw_svd(ds); return
@@ -203,34 +268,34 @@ class AnalysisPage(Page):
             self.view_card.setTitle('还没有结果：在右侧设置后运行全局分析（先看 SVD 选 k）')
             for p in (self.p_spec, self.p_conc):
                 p.reset()
+                p.legend_strip.sync_curves()
             self.p_resid.set_data(None)
             return
-        note = ' · 结果已过期（数据或设置变了），重新运行' if stale else ''
         colors = style.PIN_COLORS
         labels = [self._tau_text(t, ds.t_unit) for t in r.taus]
         if which == 'spectra':
             spectra = r.spectra()
             kind = 'EAS' if spectra is r.eas and r.model == 'sequential' else 'DAS'
             self.p_spec.reset()
-            self.p_spec.getPlotItem().addLegend(offset=(-10, 10), frame=False)
             for i, sp in enumerate(spectra):
                 self.p_spec.line(r.wl, sp, colors[i % len(colors)], 1.8, name=labels[i])
+            self.p_spec.legend_strip.sync_curves()
             self.p_spec.getPlotItem().getAxis('bottom').setLabel(spectral_title(ds.wl_unit))
             self.p_spec.getPlotItem().getAxis('left').setLabel(f'{kind} ({ds.signal.unit})')
-            self.view_card.setTitle(f'{kind} · {"顺序" if r.model == "sequential" else "平行"}模型{note}')
+            self.view_card.setTitle(f'{kind} · {"顺序" if r.model == "sequential" else "平行"}模型')
         elif which == 'conc':
             self.p_conc.reset()
-            self.p_conc.getPlotItem().addLegend(offset=(-10, 10), frame=False)
             for i in range(r.concentrations.shape[1]):
                 self.p_conc.line(r.t - r.t0, r.concentrations[:, i], colors[i % len(colors)], 1.8, name=labels[i])
+            self.p_conc.legend_strip.sync_curves()
             self.p_conc.getPlotItem().getAxis('bottom').setLabel(f'延时 − t₀ ({ds.t_unit})')
             self.p_conc.getPlotItem().getAxis('left').setLabel('浓度（归一化）')
-            self.view_card.setTitle(f'浓度 · {"顺序" if r.model == "sequential" else "平行"}模型{note}')
+            self.view_card.setTitle(f'浓度 · {"顺序" if r.model == "sequential" else "平行"}模型')
         else:
             view = SimpleNamespace(t=r.t, wl=r.wl, z=r.residual, kind='TA', wl_unit=ds.wl_unit, t_unit=ds.t_unit,
                                    signal=Signal('残差', ds.signal.unit))
             self.p_resid.set_data(view)
-            self.view_card.setTitle(f'均方根残差 {fmt(r.rms, 3)}（各列物理时间，未按啁啾对齐）{note}')
+            self.view_card.setTitle(f'均方根残差 {fmt(r.rms, 3)}（各列物理时间，未按啁啾对齐）')
 
     def _draw_svd(self, ds):
         self.p_s.clear(); self.p_u.reset(); self.p_v.reset()
@@ -294,9 +359,14 @@ class AnalysisPage(Page):
 
         def done(result):
             self.go.setEnabled(True)
+            if not any(x is entry for x in self.s.entries) or key[0] != self.s.data_key(entry):
+                self.s.message.emit('数据已改变，请重新拟合')
+                return
             self.s.record_global(entry, settings, result, key)
             if entry is self.s.entry:
                 self.result, self.result_key = result, key
+                self.fig_btn.setEnabled(True)
+                self.changed()
                 if self.view.value() == 'svd':
                     self.view.setValue('spectra')
                 self.draw()
@@ -308,9 +378,10 @@ class AnalysisPage(Page):
         self.s.run_async('全局分析', lambda: self.s.run_global(ds, settings), done, failed)
 
     def add_figure(self):
-        try:
-            settings = self.settings()
-        except ValueError as exc:
-            self.error.setText(str(exc)); self.error.show(); return
+        saved = self.s.globals.get(id(self.s.entry))
+        if not saved or saved[2][0] != self.s.data_key(self.s.entry) or self.result is not saved[1]:
+            self.s.message.emit('请先对当前数据运行全局分析')
+            return
+        settings = saved[0]
         which = 'eas' if settings['model'] == 'sequential' else 'das'
         self.s.add_figure('components', dict(settings, which=which), f'{which.upper()} · k = {settings["k"]}')

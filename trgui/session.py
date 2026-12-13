@@ -150,6 +150,7 @@ class Session(QObject):
     recipeChanged = Signal()           # the recipe of the dataset in view changed (or its import options)
     pinsChanged = Signal()
     figuresChanged = Signal()
+    seriesProgress = Signal(int)
     busyChanged = Signal(str)          # '' when idle
     message = Signal(str)              # one line for the status bar
     scopeChanged = Signal()
@@ -186,6 +187,8 @@ class Session(QObject):
 
     def set_current(self, index: int):
         if index != self.index:
+            if hasattr(self, "confirm_leave") and not self.confirm_leave():
+                return
             self.index = index
             self.currentChanged.emit()
 
@@ -316,6 +319,8 @@ class Session(QObject):
     @recipe_edit
     def set_scope(self, scope: str):
         if scope != self.scope:
+            if hasattr(self, "confirm_leave") and not self.confirm_leave():
+                return
             self.scope = scope
             self.scopeChanged.emit()
 
@@ -687,9 +692,27 @@ class Session(QObject):
     def draw_trend(job, folder):
         return export.run_jobs([job], folder, workers=1)
 
+    @staticmethod
+    def position(mode, cfg):
+        fields = ('center','half_width','wl_unit') if mode == 'fit' else ('delay','rel_width','wl_unit')
+        return json.dumps([cfg.get(k) for k in fields], ensure_ascii=False)
+
+    def history(self, entry, mode):
+        a = entry.analysis or {}
+        key = 'fits' if mode == 'fit' else 'peak_fits'
+        return a.get(key, [a[mode]] if a.get(mode) else [])
+
+    def remember(self, entry, mode, old):
+        a = entry.analysis
+        key = 'fits' if mode == 'fit' else 'peak_fits'
+        record = a[mode]
+        record['input_key'] = self.data_key(entry, record['settings'])
+        pos = self.position(mode, record['settings'])
+        a[key] = [r for r in old if self.position(mode, r['settings']) != pos] + [record]
+
     def series_plan(self, indices, mode, settings):
         """Freeze all inputs on the GUI thread. The worker uses neither GUI state nor session caches."""
-        if mode not in ('fit', 'peaks') or not settings.get('wl_unit'):
+        if mode != 'global' and (mode not in ('fit', 'peaks') or not settings.get('wl_unit')):
             raise ValueError('请先在拟合页完成一次带光谱单位的拟合')
         rows = []
         for i in indices:
@@ -699,17 +722,31 @@ class Session(QObject):
         return mode, copy.deepcopy(settings), rows
 
     @classmethod
-    def calculate_series(cls, plan):
+    def calculate_series(cls, plan, cancel=None, progress=None):
         mode, settings, rows = plan
         out = []
         for _, key, path, entry, recipe in rows:
+            if cancel is not None and cancel.is_set():
+                return None
+            if progress:
+                progress(len(out))
             try:
                 ds = cls.read_source(path, entry.importer, entry.import_options)
                 if entry.sha256 and ds.meta['source_sha256'] != entry.sha256:
                     raise ValueError('文件内容已变，请核对后重导')
                 ds = ds.with_(meta={**ds.meta, **entry.meta})
-                skip = ('svd_denoise',) if mode in ('fit', 'peaks') and settings.get('skip_svd', True) else ()
+                skip = ('svd_denoise',) if settings.get('skip_svd', True) else ()
                 ds = recipe.apply(ds, skip=skip)
+                if mode == 'global':
+                    g = cls.run_global(ds, settings)
+                    hits = [(f'tau{i+1}',v,se) for i,(v,se) in enumerate(zip(g.taus,g.tau_stderr)) if math.isfinite(v)]
+                    values = {k:v for k,v,_ in hits}
+                    values.update(rms=g.rms, t0=g.t0, fwhm=g.fwhm)
+                    record = _plain(dict(key=key, settings=settings, values=values, warnings=g.warnings,
+                                         stderr={k:se for k,_,se in hits if math.isfinite(se)}, weighted=False,
+                                         signal=ds.signal.name, unit=ds.signal.unit, wl_unit=ds.wl_unit))
+                    out.append((record,None))
+                    continue
                 if settings['wl_unit'] != ds.wl_unit:
                     raise ValueError('光谱单位不一致，请统一后运行')
                 if mode == 'peaks':
@@ -735,13 +772,25 @@ class Session(QObject):
             raise ValueError('计算期间数据或设置已变，请重新运行')
         for (e, *_), (record, _) in zip(rows, results):
             e.analysis = dict(e.analysis or {})
+            if mode != 'global':
+                bucket = e.analysis.setdefault('series_by_position', {}).setdefault(mode, {})
+                old = e.analysis.get('series_' + mode)
+                if old:
+                    bucket.setdefault(self.position(mode, old['settings']), old)
+                bucket[self.position(mode, settings)] = record
             e.analysis['series_' + mode] = record
         self.dirty = True
 
-    def series_record(self, entry, mode):
+    def series_record(self, entry, mode, selected=None):
         record = (entry.analysis or {}).get('series_' + mode)
+        if selected and mode != 'global':
+            pos = self.position(mode, selected)
+            if record and self.position(mode,record['settings']) != pos:
+                record = entry.analysis.get('series_by_position',{}).get(mode,{}).get(pos)
         if not record:
             return dict(error='待计算')
+        if selected and record['settings'] != selected:
+            return dict(error='设置已变，请重新运行')
         if self.data_key(entry, record['settings']) != record['key'] \
                 or (mode == 'peaks' and self.peaks_used_svd(entry, record['settings'])):
             return dict(error='已过期，请重新运行')
@@ -753,11 +802,14 @@ class Session(QObject):
         return 'skip_svd' not in (params or {}) and any(
             e['step'] == 'svd_denoise' and e.get('enabled', True) for e in self.recipe(entry).entries)
 
-    def record_peaks(self, settings, result):
-        self.entry.analysis = dict(self.entry.analysis or {})
-        self.entry.analysis['peaks'] = _plain(dict(settings=settings, data_key=self.data_key(self.entry),
+    def record_peaks(self, settings, result, entry=None):
+        entry = self.entry if entry is None else entry
+        entry.analysis = dict(entry.analysis or {})
+        old = self.history(entry, 'peaks')
+        entry.analysis['peaks'] = _plain(dict(settings=settings, data_key=self.data_key(entry),
             values=result.values, stderr=result.errors, chi=result.chi, weighted=result.weighted,
-            warnings=result.warnings, actual_delay=result.delay, rows=result.rows))
+            warnings=result.warnings, when=time.strftime('%Y-%m-%d %H:%M'), actual_delay=result.delay, rows=result.rows))
+        self.remember(entry, 'peaks', old)
         self.dirty = True
 
     def record_fit(self, entry: Entry, settings: dict, result, key):
@@ -766,11 +818,13 @@ class Session(QObject):
             settings = dict(settings, wl_unit=self.processed(entry=entry).wl_unit)
         self.fits[id(entry)] = (settings, result, key)
         entry.analysis = dict(entry.analysis or {})
+        old = self.history(entry,'fit')
         entry.analysis['fit'] = _plain(dict(settings=settings, data_key=key[0] if key else '',
                                            values=result.values, stderr=result.stderr, round_se=result.round_se,
                                            fixed=result.fixed, offset_mode=result.settings['offset'],
                                            pre_t0=result.settings.get('pre_t0'), chi2=result.chi2_red, weighted=result.weighted,
                                            warnings=result.warnings, when=time.strftime('%Y-%m-%d %H:%M')))
+        self.remember(entry,'fit',old)
         self.dirty = True
 
     def record_global(self, entry: Entry, settings: dict, result, key):

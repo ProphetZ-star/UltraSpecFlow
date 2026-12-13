@@ -10,6 +10,7 @@ from trcore.model import nearest
 from trcore.slices import kinetics, normalize, spectrum
 
 from .. import style
+from ..widgets import CursorLegend
 from ..plotting import spectral_name, spectral_title, CurvePlot, MapView
 from ..widgets import NumberEdit, concise, preset_title, Card, PinLegend, Segmented, button, field, fmt, hbox, hr, label, parse_float, sec
 from .base import Page, Switch
@@ -42,7 +43,8 @@ class ExplorePage(Page):
         self.kin_card.add_head(button('去拟合', 'small', self.to_fit))
         self.kin_btn = self.kin_card.add_head(button('加入出图', 'small', self.add_kinetics))
         self.kin = CurvePlot(time_axis=True); self.kin_card.add(self.kin)
-        self.kin_pins = PinLegend(self.kin)
+        self.kin_pins = CursorLegend(self.kin)
+        self.kin_card.add(self.kin_pins, 0)
         self.kin_pins.toggled.connect(lambda v: self.s.edit_pin('wl', v))
         self.kin_pins.removed.connect(lambda v: self.s.edit_pin('wl', v, remove=True))
         self.kin_pins.edited.connect(lambda v: self.ask_pin('wl', int(v)))
@@ -50,7 +52,8 @@ class ExplorePage(Page):
         self.spec_card.add_head(button('去峰拟合', 'small', self.to_peaks))
         self.spec_btn = self.spec_card.add_head(button('加入出图', 'small', self.add_spectra))
         self.spec = CurvePlot(time_axis=False); self.spec_card.add(self.spec)
-        self.spec_pins = PinLegend(self.spec)
+        self.spec_pins = CursorLegend(self.spec)
+        self.spec_card.add(self.spec_pins, 0)
         self.spec_pins.toggled.connect(lambda v: self.s.edit_pin('t', v))
         self.spec_pins.removed.connect(lambda v: self.s.edit_pin('t', v, remove=True))
         self.spec_pins.edited.connect(lambda v: self.ask_pin('t', int(v)))

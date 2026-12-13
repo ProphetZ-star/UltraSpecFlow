@@ -21,6 +21,7 @@ from ..plotting import CurvePlot, align_left_axes, spectral_title
 from ..widgets import (Card, Segmented, button, checkbox, field, fit_checkbox, fmt, hbox, hr, label, parse_float, sec)
 from .base import Page, Switch
 from .peaks import PeakPage
+from .curve_results import CurveResults
 from PySide6.QtWidgets import QStackedWidget
 
 FIX_COL = 5
@@ -198,20 +199,18 @@ class FitPage(Page):
         p.end()
         self.go = button('拟合', 'primary', self.run)
         self.go.setToolTip('Ctrl+Enter')
-        p.add_foot(self.go)
+        self.batch = CurveResults(self,p,'fit')
         self._model_changed(); self._irf_changed()
 
     def _model_changed(self, *_):
         self.n_field.setVisible(self.model.value() == 'exp')
         self.table.setRowCount(0)
-        self.result = self.result_key = None
-        self._fill_table(None)
+        self._fill_table(self.result)
         self._edited()
 
     def _offset_changed(self, *_):
         self.base_row.setVisible(self.offset.currentData() == 'pre_t0')
-        self.result = self.result_key = None
-        self._fill_table(None)
+        self._fill_table(self.result)
         self._edited()
 
     def _irf_changed(self, *_):
@@ -315,6 +314,7 @@ class FitPage(Page):
         self.source.set_sources(self.s.fit_sources('wl'), self._unit, self._center_value())
         self.source_field.findChild(QLabel).setText(source_title(self.source))
         self.source_note.setVisible(self.source.pins > 1)
+        self.batch.refresh()
 
     def _center_value(self):
         try:
@@ -382,6 +382,7 @@ class FitPage(Page):
                 self._apply_settings(settings)
                 if not problem:
                     if saved:
+                        self.batch.cfg = saved[0]
                         self.result, self.result_key = saved[1], saved[2]
                     else:
                         refit = True
@@ -414,7 +415,8 @@ class FitPage(Page):
     def draw(self, *_):
         if self.s.entry is None:
             return
-        stale = self.result is not None and self.result_key != self._key()
+        cfg = self.batch.cfg
+        stale = self.result is not None and (not cfg or self.result_key[1] != self.s.data_key(self.s.entry,cfg))
         if stale:
             self.result = self.result_key = None
             self._fill_table(None)
@@ -422,15 +424,17 @@ class FitPage(Page):
         if self._expired:
             self.stats.setText('数据或设置已改，拟合结果已过期，请重新拟合后导出。')
         self._enable_outputs(self.result is not None)
+        self.batch.refresh()
         mode = self.tscale.value()
         if mode != self.curve.scale.mode:
             # A manual zoom is in the old coordinates. The residual follows this X axis.
             self.curve.getViewBox().enableAutoRange(x=True)
         self.curve.set_scale(mode); self.resid.set_scale(mode)
         self.curve.reset(); self.resid.reset()
-        ds = self.s.fit_dataset(self.skip_svd.isChecked())
+        ds = self.s.fit_dataset(cfg.get('skip_svd',True) if self.result else self.skip_svd.isChecked())
         try:
-            center, half = parse_float(self.center_wl.text()), parse_float(self.half.text())
+            center, half = ((cfg['center'],cfg['half_width']) if self.result else
+                            (parse_float(self.center_wl.text()),parse_float(self.half.text())))
             center, half = self.s.spectral_window(ds, center, half, self._unit)
             k = kinetics(ds, center, half)
         except ValueError as exc:
@@ -546,17 +550,12 @@ class FitPage(Page):
 
         def done(result):
             self.go.setEnabled(True)
-            if entry is self.s.entry and key != self._key():
-                self.draw()
-                self.s.message.emit('拟合期间设置已改，已忽略旧结果，请重新拟合')
-                return
             if not any(item is entry for item in self.s.entries) or self.s.data_key(entry, settings) != key[1]:
                 return
             self.s.record_fit(entry, settings, result, key)
-            if entry is self.s.entry:
-                self._expired = False
-                self.result, self.result_key = result, key
-                self._fill_table(result); self.draw()
+            if entry is self.s.entry and self._entry_seen is entry:
+                self.batch.failed.pop((id(entry), self.batch.key(settings)), None)
+                self.batch.display(settings,result)
             taus = ', '.join(f'{fmt(t, 3)}' for t in result.taus())
             self.s.message.emit(f'拟合完成 · {result.chi2_label} {fmt(result.chi2_red, 3)}'
                                 + (f' · τ = {taus} ps' if taus else ''))
@@ -569,7 +568,7 @@ class FitPage(Page):
 
     def _current_result(self):
         if (self.s.entry is None or self._entry_seen is not self.s.entry or
-                self.result is None or self.result_key != self._key()):
+                self.result is None or not self.batch.cfg or self.result_key[1] != self.s.data_key(self.s.entry,self.batch.cfg)):
             self._enable_outputs(False)
             self.s.message.emit('请先按当前设置重新拟合，再导出或加入出图')
             return False
@@ -577,7 +576,7 @@ class FitPage(Page):
 
     def add_figure(self):
         if self._current_result():
-            settings = self.settings()
+            settings = self.batch.cfg
             self.s.add_figure('fit', settings, f'拟合 · {settings["center"]:g} ± {settings["half_width"]:g} {self._unit}')
 
     def export_table(self):

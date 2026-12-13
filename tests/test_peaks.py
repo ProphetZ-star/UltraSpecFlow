@@ -86,12 +86,12 @@ def test_peak_page_roundtrip_and_stale(tmp_path):
     s.open_project(project);wait()
     assert g.current() and g.result.values == expected
     g.table.item(0,1).setText('505')
-    assert not g.current() and not g.export.isEnabled()
+    assert g.current() and g.export.isEnabled() and g.result.values == expected
     g.add_figure()
-    assert len(s.project.figures) == 1
+    assert len(s.project.figures) == 2
     g.fixed_box(0).setChecked(True)
     g.run();wait()
     assert g.current() and g.result.values['center1'] == 505.
     g.lo.setText('490')
-    assert g.result is None
+    assert g.current() and g.result.values['center1'] == 505.
     s.dirty=False;win.close();win.deleteLater();app.processEvents()

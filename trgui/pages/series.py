@@ -1,5 +1,7 @@
 """Series are views over entries, with independent per-file batch results."""
 import csv
+from threading import Event
+from ..widgets import external_plot
 import json
 import tempfile
 import math
@@ -9,7 +11,7 @@ from uuid import uuid4
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QSignalBlocker, Qt
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QSplitter,
+from PySide6.QtWidgets import (QAbstractItemView, QProgressDialog, QComboBox, QFileDialog, QSplitter,
                                QTableWidget, QTableWidgetItem, QVBoxLayout)
 from ..session import AXES, FIELDS, axis_text, display, group_entries, kind_key
 from ..plotting import styled_plot
@@ -27,6 +29,7 @@ def combo():
 
 def unit_of(name, row):
     signal, wl = row.get('unit', ''), row.get('wl_unit', '')
+    if name == 'rms': return signal
     if name.startswith('tau') or name in ('t0', 'fwhm'):
         return 'ps'
     if name.startswith(('center', 'fwhm')):
@@ -57,7 +60,7 @@ def metric_name(key):
             if prefix in ('tau', 'A'):
                 suffix = suffix.translate(str.maketrans('0123456789', '₀₁₂₃₄₅₆₇₈₉'))
             return title + suffix
-    return {'offset':'偏置', 'slope':'基线斜率', 't0':'时间零点 t₀', 'fwhm':'IRF FWHM',
+    return {'rms':'均方根残差', 'offset':'偏置', 'slope':'基线斜率', 't0':'时间零点 t₀', 'fwhm':'IRF FWHM',
             'beta':'拉伸指数 β', 'k':'速率常数 k', 'base':'基线'}.get(key, key)
 
 
@@ -81,8 +84,7 @@ class SeriesPage(Page):
         self.edit = self.chart.add_head(button('编辑元数据…', 'small', self.metadata))
         self.plot = pg.PlotWidget()
         styled_plot(self.plot.getPlotItem())
-        self.legend = self.plot.addLegend(frame=False)
-        self.chart.add(self.plot)
+        self.chart.add(external_plot(self.plot))
         self.note = label('', 'quiet', wrap=True)
         self.chart.add(hbox(self.note, margins=(10, 4, 10, 9)), 0)
         split.addWidget(self.chart)
@@ -109,6 +111,7 @@ class SeriesPage(Page):
         p.add(hr())
         self.mode.addItem('动力学', 'fit')
         self.mode.addItem('光谱峰', 'peaks')
+        self.mode.addItem('全局分析', 'global')
         p.add(sec('批量拟合'))
         p.add(field('拟合类型', self.mode))
         p.add(field('复用组内拟合设置', self.source))
@@ -133,7 +136,7 @@ class SeriesPage(Page):
         self.axis.currentIndexChanged.connect(self.refresh)
         self.group.currentIndexChanged.connect(self.populate)
         self.mode.currentIndexChanged.connect(self.populate)
-        self.source.currentIndexChanged.connect(self.describe)
+        self.source.currentIndexChanged.connect(lambda *_: (self.describe(), self.load_rows()))
         self.metric.currentIndexChanged.connect(self.draw)
 
     def metadata(self):
@@ -174,16 +177,24 @@ class SeriesPage(Page):
         self.kind = self.mode.currentData()
         with QSignalBlocker(self.uncertainty):
             self.uncertainty.model().item(1).setEnabled(self.kind == 'fit')
-            if self.kind == 'peaks' and self.uncertainty.currentData() == 'round_se':
+            if self.kind != 'fit' and self.uncertainty.currentData() == 'round_se':
                 self.uncertainty.setCurrentIndex(0)
         with QSignalBlocker(self.source):
             old = self.source.currentText()
             self.source.clear()
             for i, value in self.items:
                 e = self.s.entries[i]
-                settings = ((e.analysis or {}).get(self.kind) or {}).get('settings')
-                if settings and settings.get('wl_unit'):
-                    self.source.addItem(self.s.name_of(e), settings)
+                if self.kind == 'global':
+                    settings = ((e.analysis or {}).get('global') or {}).get('settings')
+                    if settings:
+                        self.source.addItem(self.s.name_of(e), settings)
+                    continue
+                for rec in reversed(self.s.history(e,self.kind)):
+                    settings = rec['settings']
+                    if settings.get('wl_unit'):
+                        loc = (f"{settings['center']:g} ± {settings['half_width']:g} {settings['wl_unit']}"
+                               if self.kind == 'fit' else f"{settings['delay']:g} ps ± {100*settings.get('rel_width',.05):g}%")
+                        self.source.addItem(self.s.name_of(e)+' · '+loc, settings)
             if not self.source.count():
                 self.source.addItem('请先拟合组内任一文件')
             self.source.setCurrentIndex(max(0, self.source.findText(old)))
@@ -196,7 +207,9 @@ class SeriesPage(Page):
         self.source.setToolTip(f'{self.source.currentText()}\n{details}' if settings else '')
         self.run_btn.setEnabled(bool(settings) and not self.running)
         if not settings:
-            text = '先在拟合页完成一次对应类型的拟合，再回到这里。'
+            text = '先完成一次对应类型的拟合或全局分析，再回到这里。'
+        elif self.kind == 'global':
+            text = f"全局分析 · {settings['k']} 分量，寿命按大小排序，次序交叉时请核对分量对应关系。"
         elif self.kind == 'fit':
             model = {'exp':'指数', 'stretched':'拉伸指数', 'bimolecular':'双分子'}.get(settings.get('model','exp'), '自定义')
             if settings.get('model', 'exp') == 'exp':
@@ -224,9 +237,25 @@ class SeriesPage(Page):
             return
         self.busy(True)
         self.note.setText('逐文件计算中…')
+        cancel = Event()
+        progress = QProgressDialog('逐文件拟合，取消将在当前文件完成后生效。', '取消', 0, len(plan[2]), self.center)
+        progress.setWindowTitle('系列拟合')
+        progress.setMinimumDuration(0)
+        progress.canceled.connect(cancel.set)
+        self.s.seriesProgress.connect(progress.setValue)
+        progress.setValue(0)
+
+        def finish():
+            self.s.seriesProgress.disconnect(progress.setValue)
+            progress.reset()
+            progress.deleteLater()
+            self.busy(False)
 
         def done(results):
-            self.busy(False)
+            finish()
+            if results is None or cancel.is_set():
+                self.note.setText('已取消，保留上次系列结果')
+                return
             try:
                 self.s.store_series(plan, results)
             except ValueError as exc:
@@ -237,12 +266,12 @@ class SeriesPage(Page):
             self.refresh()
 
         def failed(message):
-            self.busy(False)
+            finish()
             self.note.setText(message)
-        self.s.run_async('系列拟合', lambda: self.s.calculate_series(plan), done, failed)
+        self.s.run_async('系列拟合', lambda: self.s.calculate_series(plan, cancel, self.s.seriesProgress.emit), done, failed)
 
     def load_rows(self):
-        self.records = [self.s.series_record(self.s.entries[i], self.kind) for i, _ in self.items]
+        self.records = [self.s.series_record(self.s.entries[i], self.kind, self.source.currentData()) for i, _ in self.items]
         valid = [r for r in self.records if 'values' in r]
         signatures = {(r['signal'], r['unit'], r['wl_unit'], json.dumps(r['settings'], sort_keys=True)) for r in valid}
         self.mixed = len(signatures) > 1
@@ -296,8 +325,7 @@ class SeriesPage(Page):
     def draw(self):
         self.chart.setTitle('动力学叠图' if self.metric.currentData() == 'overlay' else '系列趋势')
         self.plot.clear()
-        self.legend.clear()
-        self.legend.setVisible(self.metric.currentData() == 'overlay')
+        self.plot.legend_strip.hide()
         graph = self.plot.getPlotItem()
         graph.getAxis('bottom').setTicks(None)
         graph.setLabel('bottom', axis_text(self.variable))
@@ -343,6 +371,7 @@ class SeriesPage(Page):
             if categories:
                 graph.getAxis('bottom').setTicks([[(v,k) for k,v in categories.items()]])
             names = {v: k for k, v in categories.items()}
+            graph.export_x = [x for x, _ in self.points]
             graph.export_rows = lambda: [[axis_text(self.variable), self.metric.currentText(),
                                           f'±1 {self.uncertainty.currentText()}' if error_kind else '误差']] + [
                 [names.get(x, x) if names else f'{x:.15g}', f'{y:.15g}', '' if se is None else f'{se:.15g}']
@@ -367,11 +396,11 @@ class SeriesPage(Page):
                               + ('' if numeric else '分类变量可导出 CSV。'))
         graph.vb.autoRange()
         if metric == 'overlay':
-            self.legend.anchor((1, 0), (1, 0), offset=(-9, 8))
+            self.plot.legend_strip.sync_curves()
 
     def ensure_current(self):
         # Source files, auxiliary calibration files and IRFs can change while a view is open.
-        if any(self.s.series_record(self.s.entries[i], self.kind) != record
+        if any(self.s.series_record(self.s.entries[i], self.kind, self.source.currentData()) != record
                for (i, _), record in zip(self.items, self.records)):
             self.load_rows()
             raise ValueError('结果已变，已刷新表格。请核对后重新导出。')

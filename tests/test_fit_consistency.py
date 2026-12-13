@@ -203,21 +203,21 @@ def test_missing_band_is_still_blocked(win, tmp_path):
         s.run_fit(s.processed(), dict(center=604., half_width=-1.))
 
 
-def test_changed_input_blocks_output_then_fixed_fit_matches_csv(win, tmp_path, monkeypatch):
+def test_changed_input_keeps_output_then_fixed_fit_matches_csv(win, tmp_path, monkeypatch):
     s, f = win.s, win.pages['fit']
     path = tmp_path/'table.csv'
     monkeypatch.setattr(QFileDialog, 'getSaveFileName', lambda *args: (str(path), 'CSV'))
     f.run(); win.wait()
     assert f.result is not None and f.export_btn.isEnabled()
     f.table.item(1, 1).setText('1.5')
-    assert f.result is None and '已过期' in f.stats.text()
-    assert f.table.item(1, 2).text() == '—' and not f.resid.listDataItems()
+    assert f.result is not None and not f.batch.note.isHidden()
+    assert f.table.item(1, 2).text() != '—' and f.resid.listDataItems()
     f.run(); win.wait()
     assert f.result is not None
     f.table.cellWidget(1, FIX_COL).findChild(QCheckBox).setChecked(True)
-    assert f.result is None and not f.export_btn.isEnabled() and not f.fig_btn.isEnabled()
+    assert f.result is not None and f.export_btn.isEnabled() and f.fig_btn.isEnabled()
     f.add_figure(); f.export_table()
-    assert not path.exists() and not s.project.figures
+    assert path.exists() and not s.project.figures.pop()['params'].get('fixed')
     f.run(); win.wait()
     assert f.result.taus()[0] == 1.5
     f.add_figure(); f.export_table()
@@ -231,10 +231,11 @@ def test_changed_input_blocks_output_then_fixed_fit_matches_csv(win, tmp_path, m
     np.testing.assert_allclose(data[:, 2], f.result.predicted, atol=1e-10)
     f.t0.setText('0.01')
     f.add_figure()
-    assert len(s.project.figures) == 1 and f.result is None
+    assert len(s.project.figures) == 2 and f.result is not None
+    assert s.project.figures[-1]['params']['t0'] == spec['params']['t0']
 
 
-def test_edit_while_running_discards_late_result(win, monkeypatch):
+def test_edit_while_running_keeps_snapshot(win, monkeypatch):
     s, f = win.s, win.pages['fit']
     tasks = []
     monkeypatch.setattr(s, 'run_async', lambda label, work, done, failed: tasks.append((work, done)))
@@ -243,10 +244,10 @@ def test_edit_while_running_discards_late_result(win, monkeypatch):
     f.table.item(1, 1).setText('1.5')
     f.table.cellWidget(1, FIX_COL).findChild(QCheckBox).setChecked(True)
     done(work())
-    assert f.go.isEnabled() and f.result is None
-    assert 'fit' not in (s.entry.analysis or {}) and not s.fits
+    assert f.go.isEnabled() and f.result is not None
+    assert not s.entry.analysis['fit']['settings'].get('fixed') and s.fits
     assert f.settings()['fixed'] == ['tau1']
-    assert not f.export_btn.isEnabled() and not f.fig_btn.isEnabled()
+    assert f.export_btn.isEnabled() and f.fig_btn.isEnabled()
 
 def test_zero_width_uses_nearest_in_the_original_unit(win):
     s = win.s

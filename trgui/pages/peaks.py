@@ -5,8 +5,10 @@ from PySide6.QtWidgets import (QCheckBox, QLabel, QComboBox, QFileDialog, QHeade
 from ..widgets import Card, button, checkbox, label, sec, field, fmt, hbox, hr, parse_float
 from ..plotting import spectral_title, CurvePlot, align_left_axes
 from .. import style
+from ..widgets import external_plot
 from ..widgets import NumberEdit, SourcePicker, mark_input, source_title
 from .base import Page
+from .curve_results import CurveResults
 
 # Same column order as the kinetics table: inputs, results, then 固定 last.
 INIT_COL, VALUE_COL, ERR_COL, FIX_COL = 1, 2, 3, 4
@@ -28,8 +30,7 @@ class PeakPage(Page):
         self.resid.setMinimumHeight(98)
         self.resid.setMaximumHeight(145)
         self.curve.getPlotItem().getAxis('bottom').setStyle(showValues=False)
-        self.legend = self.curve.getPlotItem().addLegend(offset=(-8, 8), colCount=2, frame=False)
-        self.card.add(self.curve, 3)
+        self.card.add(external_plot(self.curve), 3)
         self.card.add(self.resid, 1)
         content.addWidget(self.card)
         box = Card('峰参数 · 初值留空自动估计')
@@ -84,7 +85,7 @@ class PeakPage(Page):
         p.add(self.skip_svd)
         self.go = button('拟合光谱峰', 'primary', self.run)
         self.go.setToolTip('Ctrl+Enter')
-        p.end(); p.add_foot(self.go)
+        p.end(); self.batch = CurveResults(self,p,'peaks')
         self.n.valueChanged.connect(self.rebuild)
         self.base.currentIndexChanged.connect(self.rebuild)
         self.weights.currentIndexChanged.connect(self.edited)
@@ -164,6 +165,7 @@ class PeakPage(Page):
             elif self.result is None:
                 self.preview()
             return
+        self.key = self.result = None
         self.entry, self.unit = e, ds.wl_unit
         self.loading = True
         self.unit_label.setText(f'光谱范围（起止，{self.unit}）')
@@ -183,14 +185,19 @@ class PeakPage(Page):
                                   (self.weights,'weights','none')]:
             box.setCurrentIndex(box.findData(saved.get(key, default)))
         self.skip_svd.setChecked(bool(saved.get('skip_svd', True)))
-        self.loading = False
         self._update_source()
+        self.loading = False
         self.rebuild(initial=saved.get('initial', {}), fixed=saved.get('fixed', []))
         if changed:
             self.warn.show()
             self.warn.setText('光谱单位已改变，请使用新单位重新选区和拟合')
         elif saved:
-            self.run()
+            record = e.analysis['peaks']
+            if self.batch.valid(record):
+                self.run()
+            else:
+                self.warn.setText('数据已改变，请重新拟合')
+                self.warn.show()
 
     def _update_source(self):
         if self.entry is None or self.entry is not self.s.entry:
@@ -198,6 +205,8 @@ class PeakPage(Page):
         self.source.set_sources(self.s.fit_sources('t'), self.data().t_unit, self._delay_value())
         self.source_field.findChild(QLabel).setText(source_title(self.source))
         self.source_note.setVisible(self.source.pins > 1)
+        if not self.loading:
+            self.batch.refresh()
 
     def _delay_value(self):
         try:
@@ -231,10 +240,15 @@ class PeakPage(Page):
             return None
 
     def current(self):
-        return self.result is not None and self.key == self.fingerprint()
+        return (self.result is not None and self.entry is self.s.entry and self.batch.cfg is not None
+                and self.key == self.s.data_key(self.entry,self.batch.cfg))
 
     def edited(self, *_):
         if self.loading:
+            return
+        self.batch.refresh()
+        if self.current():
+            self.show_result(self.batch.cfg,self.result,self.key)
             return
         self.key = self.result = None
         self.add.setEnabled(False); self.export.setEnabled(False)
@@ -247,7 +261,7 @@ class PeakPage(Page):
         self.preview()
 
     def preview(self):
-        self.legend.clear()
+        self.curve.legend_strip.hide()
         self.curve.reset(); self.resid.reset()
         ds = self.data()
         if ds is None:
@@ -271,6 +285,7 @@ class PeakPage(Page):
         for i, part in enumerate(r.components):
             self.curve.line(r.x, part, style.PIN_COLORS[i], dash=True, name=f'峰 {i+1}')
         self.curve.line(r.x, r.total, style.BAD, 2, name='总拟合')
+        self.curve.legend_strip.sync_curves()
         self.resid.line(r.x, r.y-r.total, style.ACCENT, 1)
 
     def run(self):
@@ -287,20 +302,12 @@ class PeakPage(Page):
 
         def done(r):
             self.go.setEnabled(True)
-            if self.s.entry is not entry or key != self.fingerprint():
+            if not any(e is entry for e in self.s.entries) or key != self.s.data_key(entry,settings):
                 return
-            self.key, self.result = key, r
-            self.s.record_peaks(settings, r)
-            self.add.setEnabled(True); self.export.setEnabled(True)
-            with QSignalBlocker(self.table):
-                for i,k in enumerate(self.names):
-                    self.table.item(i,VALUE_COL).setText(fmt(r.values[k], 7))
-                    self.table.item(i,ERR_COL).setText(fmt(r.errors.get(k), 4) or '—')
-            desc = 'χ²ᵣ（按轮间标准误加权）' if r.weighted else '残差方差（未加权，信号²）'
-            self.status.setText(f'{desc} = {r.chi:.6g} · {len(r.x)} 点')
-            self.warn.setText('；'.join(r.warnings))
-            self.warn.setVisible(bool(r.warnings))
-            self.preview()
+            self.s.record_peaks(settings,r,entry)
+            self.batch.failed.pop((id(entry), self.batch.key(settings)), None)
+            if entry is self.s.entry and self.entry is entry:
+                self.batch.display(settings,r)
 
         def failed(message):
             self.go.setEnabled(True)
@@ -310,12 +317,29 @@ class PeakPage(Page):
 
         self.s.run_async('光谱峰拟合', lambda: self.s.run_peaks(ds, settings), done, failed, report_failure=False)
 
+    def show_result(self, settings, r, key):
+        self.key, self.result = key, r
+        self.add.setEnabled(True); self.export.setEnabled(True)
+        with QSignalBlocker(self.table):
+            for i,k in enumerate(self.names):
+                self.table.item(i,VALUE_COL).setText(fmt(r.values.get(k), 7))
+                self.table.item(i,ERR_COL).setText(fmt(r.errors.get(k), 4) or '—')
+        desc = 'χ²ᵣ（按轮间标准误加权）' if r.weighted else '残差方差（未加权，信号²）'
+        self.status.setText(f'{desc} = {r.chi:.6g} · {len(r.x)} 点')
+        self.warn.setText('；'.join(r.warnings))
+        self.warn.setVisible(bool(r.warnings))
+        self.preview()
+
     def add_figure(self):
-        if self.current():
-            self.s.add_figure('peaks', self.settings(), f'光谱峰拟合 · {self.result.delay:.6g} ps')
+        if not self.current():
+            self.s.message.emit('请先对当前数据重新拟合')
+            return
+        self.s.add_figure('peaks', self.batch.cfg, f'光谱峰拟合 · {self.result.delay:.6g} ps')
 
     def export_csv(self):
-        if self.current():
-            path, _ = QFileDialog.getSaveFileName(self.center, '导出峰参数', 'peaks.csv', 'CSV (*.csv)')
-            if path and self.current():
-                self.s.export_peaks(self.result, path, self.skip_svd.isChecked())
+        if not self.current():
+            self.s.message.emit('请先对当前数据重新拟合')
+            return
+        path, _ = QFileDialog.getSaveFileName(self.center, '导出峰参数', 'peaks.csv', 'CSV (*.csv)')
+        if path and self.current():
+            self.s.export_peaks(self.result, path, self.batch.cfg.get('skip_svd',True))

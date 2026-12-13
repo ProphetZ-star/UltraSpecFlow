@@ -62,6 +62,7 @@ class MainWindow(QMainWindow):
         body.splitterMoved.connect(lambda *_: self.pages['fig'].layout_preview())
         self._menus()
         self._status()
+        self.s.confirm_leave = self.confirm_leave
         pre = self.pages['pre']
         for view in (pre.g_map, pre.c_map, self.pages['explore'].map, self.pages['ana'].p_resid):
             view.hovered.connect(lambda text: self.statusBar().showMessage(text, 1800))
@@ -235,14 +236,54 @@ class MainWindow(QMainWindow):
         sb.addPermanentWidget(self.busy_label); sb.addPermanentWidget(self.busy)
 
     # ---- navigation -----------------------------------------------------------------------------------------
+    def pending_choice(self):
+        box = QMessageBox(self)
+        box.setWindowTitle('预处理')
+        box.setText('当前步骤有未应用的参数。离开前是否应用？')
+        apply = box.addButton('应用', QMessageBox.AcceptRole)
+        discard = box.addButton('不应用', QMessageBox.DestructiveRole)
+        cancel = box.addButton('取消', QMessageBox.RejectRole)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        return {apply:'apply', discard:'discard'}.get(box.clickedButton(), 'cancel')
+
+    def confirm_leave(self):
+        page = self.pages['pre']
+        if self.current != 'pre' or not self.s.entry or not page.pending():
+            return True
+        choice = self.pending_choice()
+        if choice == 'apply':
+            page.apply()
+            if not page.pending():
+                return True
+        elif choice == 'discard':
+            page.refresh()
+            return True
+        self.sidebar.refresh()
+        self.sidebar.highlight(page.step)
+        page.scope.setValue(self.s.scope)
+        self.sidebar.scope.setValue(self.s.scope)
+        self.tab_buttons['pre'].setChecked(True)
+        return False
+
     def show_page(self, key):
+        if key != 'pre' and not self.confirm_leave():
+            return
         page = self.pages[key]
+        if key == 'ana' and self.current != key:
+            page.stale = True
         self.current = key
         self.tab_buttons[key].setChecked(True)
         self.centers.setCurrentWidget(page.center); self.panels.setCurrentWidget(page.panel)
         self._refresh_current()
 
     def open_step(self, step):
+        if self.current == 'pre' and self.pages['pre'].step == step and self.pages['pre'].pending():
+            self.pane_actions[1].setChecked(True)
+            return
+        if not self.confirm_leave():
+            return
         self.pane_actions[1].setChecked(True)
         self.pages['pre'].select_step(step)
         self.show_page('pre')
@@ -292,6 +333,8 @@ class MainWindow(QMainWindow):
 
     # ---- project files ----------------------------------------------------------------------------------------
     def _confirm_discard(self) -> bool:
+        if not self.confirm_leave():
+            return False
         if not self.s.dirty:
             return True
         r = QMessageBox.question(self, '未保存的修改', '当前项目有未保存的修改。先保存吗？',
@@ -312,6 +355,8 @@ class MainWindow(QMainWindow):
             self.load_project(path)
 
     def load_project(self, path):
+        if not self.confirm_leave():
+            return False
         try:
             problems = self.s.open_project(path)
         except Exception as exc:

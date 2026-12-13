@@ -120,11 +120,17 @@ class PrePage(Page):
         for widget in (self.scope_title, self.scope, self.scope_note, self.scope_rule):
             widget.setVisible(show)
 
-    def mark_pending(self):
+    def pending(self):
+        if not self.step or not hasattr(self, "_initial_form"):
+            return False
         try:
             changed = self.form.values() != self._initial_form
         except ValueError:
             changed = True
+        return changed
+
+    def mark_pending(self):
+        changed = self.pending()
         self.apply_btn.setText('应用 *' if changed else '应用')
         self.param_title.setText(f'步骤参数 · {STEPS[self.step].title}' + ('（未应用）' if changed else ''))
 

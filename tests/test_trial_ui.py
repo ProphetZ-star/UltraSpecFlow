@@ -108,7 +108,7 @@ def test_pin_legend_actions(ui):
         w.s.pin('wl', 501 + i)
     app.processEvents()
     app.processEvents()
-    assert e.kin_pins.verticalScrollBar().maximum() > 0
+    assert e.kin_pins.horizontalScrollBar().maximum() > 0
 
 
 def test_map_fills_view(ui):
@@ -165,10 +165,10 @@ def test_pin_legend_rebuilt_in_visible_view(ui):
         e.redraw_curves()
         app.processEvents()
         for legend in (e.kin_pins, e.spec_pins):
-            assert legend.width() >= 80 and legend.height() >= 42
+            assert legend.width() >= 80 and legend.height() >= 20
             assert legend.lay.count() == 9
             assert legend.lay.itemAt(8).widget().isVisible()
-            assert legend.verticalScrollBar().maximum() > 0
+            assert legend.horizontalScrollBar().maximum() > 0
 
 
 def test_linlog_padded_linear_ticks(ui):
