@@ -210,6 +210,8 @@ def test_svd_layout_and_emphasis(win):
     a = win.pages['ana']
     assert list(a.sub.buttons) == ['global', 'oscillation', 'series']
     assert a.view.value() == 'spectra' and a.views.currentWidget() is a.guide    # no result: the guide
+    t = a.guide_text                     # the wrapped guide gets the full height its lines need
+    assert '\n' in t.text() and t.height() >= t.heightForWidth(t.width())
     assert a.tau_card.isHidden()
     a.guide_svd.click()
     assert a.view.value() == 'svd'

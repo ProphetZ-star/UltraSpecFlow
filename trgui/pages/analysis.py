@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QHBoxLayout, QHeaderView, QSpinBox, QSplitter, QStackedWidget,
+from PySide6.QtWidgets import (QHBoxLayout, QHeaderView, QSizePolicy, QSpinBox, QSplitter, QStackedWidget,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from trcore.globalfit import svd
@@ -107,11 +107,18 @@ class AnalysisPage(Page):
         w = QWidget()
         lay = QVBoxLayout(w)
         lay.addStretch(2)
-        text = label('用同一组共享寿命同时拟合全部波长，得到各寿命对应的成分谱（平行模型 → DAS，顺序模型 → EAS）。'
+        text = label('用同一组共享寿命同时拟合全部波长，得到各寿命对应的成分谱（平行模型 → DAS，顺序模型 → EAS）。\n'
                      '在右侧确认分量数 k 后即可运行；不确定 k 时，可先看 SVD 作参考。', 'quiet', wrap=True)
         text.setAlignment(Qt.AlignCenter)
-        text.setFixedWidth(460)                   # a fixed width lets the wrapped text take its full height
-        lay.addWidget(text, 0, Qt.AlignHCenter)
+        # Centred by stretches, not an alignment flag: an aligned item gets its size hint's height, which
+        # at fractional display scaling is less than the wrapped lines need. Without the flag the layouts
+        # ask the label for its height at the width it actually gets.
+        text.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        text.setMaximumWidth(520)
+        self.guide_text = text
+        row = QHBoxLayout()
+        row.addStretch(1); row.addWidget(text, 8); row.addStretch(1)     # the label takes the width, up to 520
+        lay.addLayout(row)
         self.guide_run = button('运行全局分析', 'primary', self.run)
         self.guide_svd = button('查看 SVD 参考分量数', '', self.show_svd)
         lay.addSpacing(10)
