@@ -311,6 +311,8 @@ def styled_plot(plot: pg.PlotItem, x_title='', y_title='', pad_right=True):
         ax.enableAutoSIPrefix(False)
     plot.getAxis('bottom').setLabel(x_title, color=style.TEXT_2, **{'font-size': '8pt'})
     plot.getAxis('left').setLabel(y_title, color=style.TEXT_2, **{'font-size': '8pt'})
+    # pyqtgraph creates a parentless Plot Options menu even with our own context menu.
+    plot.ctrlMenu.setParent(plot.getViewWidget(), Qt.Popup)
     plot.setMenuEnabled(False)
     plot.hideButtons()
     plot.reset_view = lambda: plot.vb.autoRange()
@@ -371,7 +373,10 @@ class MapView(QWidget):
     hovered = Signal(str)
     clicked = Signal(float, float)       # λ, t
 
-    def __init__(self, compact=False):
+    lineMoved = Signal(str, int, float, bool)
+
+    def __init__(self, compact=False, *, draggable=False):
+        self.draggable = draggable
         super().__init__()
         lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0)
         self.scale = TimeScale('linear')
@@ -406,6 +411,23 @@ class MapView(QWidget):
         self.ds = None
         self.default_rect = None
         self.pin_lines = []
+        if draggable:
+            self._enable_drag(self.vline, 'wl', -1)
+            self._enable_drag(self.hline, 't', -1)
+
+    def _enable_drag(self, line, axis, index):
+        line.drag_target = (axis, index)
+        line.setMovable(True)
+        line.setHoverPen(pg.mkPen(line.pen.color(), width=2.7))
+        line.setCursor(Qt.SizeHorCursor if axis == 'wl' else Qt.SizeVerCursor)
+        line.sigDragged.connect(self._dragging)
+        line.sigPositionChangeFinished.connect(self._dropped)
+
+    def _dragging(self, line):
+        self.lineMoved.emit(*line.drag_target, line.value(), False)
+
+    def _dropped(self, line):
+        self.lineMoved.emit(*line.drag_target, line.value(), True)
 
     def set_scale(self, mode):
         self.scale.mode = mode
@@ -429,6 +451,7 @@ class MapView(QWidget):
         self.image.setRect(rect)
         if self.bar is None:
             self.bar = pg.ColorBarItem(values=lv, colorMap=cmap, interactive=False, width=12)
+            self.bar.ctrlMenu.setParent(self.glw, Qt.Popup)
             self.bar.setImageItem(self.image, insert_in=self.plot)
             # Put the outline on the gradient's own rectangle instead of four
             # independently rounded AxisItems outside it.
@@ -489,7 +512,9 @@ class MapView(QWidget):
                     continue
                 color = style.PIN_COLORS[i % len(style.PIN_COLORS)]
                 line = pg.InfiniteLine(pos=x, angle=angle, pen=pg.mkPen(color, width=1.5))
-                line.setZValue(6)
+                if self.draggable:
+                    self._enable_drag(line, 'wl' if angle == 90 else 't', i)
+                line.setZValue(14 if self.draggable else 6)
                 self.plot.addItem(line, ignoreBounds=True)
                 self.pin_lines.append(line)
 

@@ -7,14 +7,14 @@ from types import SimpleNamespace
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QHBoxLayout, QHeaderView, QLineEdit, QSpinBox, QSplitter, QStackedWidget,
+from PySide6.QtWidgets import (QHBoxLayout, QHeaderView, QSpinBox, QSplitter, QStackedWidget,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from trcore.globalfit import svd
 from trcore.model import Signal
 
 from .. import style
-from ..widgets import NumberEdit, external_plot
+from ..widgets import NumberEdit, NumberListEdit, external_plot
 from ..log_text import log_text
 from ..plotting import spectral_title, CurvePlot, MapView, styled_plot
 from ..widgets import (Card, Segmented, button, checkbox, field, fit_checkbox, fmt, hbox, hr, label, parse_float, parse_floats, sec)
@@ -95,7 +95,7 @@ class AnalysisPage(Page):
         p.add(self.infinite)
         self.multistart = checkbox('用 5 组初始寿命检验稳定性')
         p.add(self.multistart)
-        self.taus = QLineEdit(); self.taus.setPlaceholderText('空 = 自动；如 0.5, 20')
+        self.taus = NumberListEdit(); self.taus.setPlaceholderText('空 = 自动；如 0.5, 20')
         p.add(field('初始寿命 (ps)', self.taus))
         p.add(label('奇异值在噪声底之上的个数是 k 的起点；看 SVD 视图。啁啾修正在已有 t₀(λ) 上再拟合一个'
                     '低阶多项式，处理链里没做啁啾时才需要。', 'quiet', wrap=True))

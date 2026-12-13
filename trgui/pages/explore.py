@@ -33,7 +33,9 @@ class ExplorePage(Page):
         self.legend_button = self.map_card.add_head(button('', 'small', self.toggle_legends))
         self.legend_button.setToolTip('同时收起或展开下方动力学和光谱图例，保留所有钉点')
         self.map_btn = self.map_card.add_head(button('加入出图', 'small', self.add_map))
-        self.map = MapView(); self.map.clicked.connect(self.cursor_to)
+        self.map = MapView(draggable=True)
+        self.map.clicked.connect(self.cursor_to)
+        self.map.lineMoved.connect(self._drag_line)
         self.map.plot.context_actions = self._map_menu
         self.map_card.add(self.map)
         content.addWidget(self.map_card)
@@ -103,7 +105,7 @@ class ExplorePage(Page):
         p.add(hbox(self.cur_v_title, None, self.cur_v))
         self.pin_axis = button('钉住此波长', '', lambda: self.pin('wl'))
         p.add(hbox(self.pin_axis, button('钉住此延时', '', lambda: self.pin('t'))))
-        p.add(label('二维图：单击移动光标，左键拖动框选放大，中键拖动平移，双击还原。左键点图例隐藏或显示，右键图例修改数值或移除。图例可滚动。', 'quiet', wrap=True))
+        p.add(label('拖动二维图上的线可调整波长或延时，单击移动光标，空白处左拖放大，中键平移，双击还原。左键点击图例切换显隐，右键修改或移除。', 'quiet', wrap=True))
         p.add(hr())
         p.add(sec('切片'))
         self.dwl = NumberEdit('2'); self.dt = NumberEdit('5')
@@ -228,7 +230,32 @@ class ExplorePage(Page):
             dt = 0.05
         return dwl, dt
 
-    def redraw_curves(self, *_):
+    def _drag_line(self, axis, index, position, finished):
+        if self.view is None:
+            return
+        grid = self.view.wl if axis == 'wl' else self.view.t
+        if axis == 't':
+            grid = grid[self.map.scale.valid(grid)]
+            if not len(grid):
+                return
+            bounds = self.map.scale.fwd(grid)
+            position = float(self.map.scale.inv(np.clip(position, bounds.min(), bounds.max())))
+        value = float(grid[nearest(grid, position)])
+        if index < 0:
+            coords = list(self.s.cursor)
+            coords[0 if axis == 'wl' else 1] = value
+            self.s.cursor = tuple(coords)
+            self.cur_error.hide()
+        elif finished:
+            problem = self.move_pin(axis, index, str(value))
+            if problem:
+                self.s.message.emit(problem)
+        if finished:
+            self.redraw_curves()
+        else:
+            self.redraw_curves(preview=(axis, index, value))
+
+    def redraw_curves(self, *_, preview=None):
         if self.ds is None:
             return
         dwl, dt = self._widths()
@@ -236,9 +263,17 @@ class ExplorePage(Page):
         mode = self.norm.value()
         unit = self.ds.wl_unit
         self.kin.reset(); self.spec.reset()
-        self.map.set_pins(self.s.pin_rows('wl'), self.s.pin_rows('t'))
-        self.kin_pins.set_pins(self.s.pin_rows('wl'), unit, style.PIN_COLORS, wl_c)
-        self.spec_pins.set_pins(self.s.pin_rows('t'), self.ds.t_unit, style.PIN_COLORS, t_c)
+        rows = {axis: list(self.s.pin_rows(axis)) for axis in ('wl', 't')}
+        # The scene must keep the original drag target until mouse release.
+        if preview is None:
+            self.map.set_pins(rows['wl'], rows['t'])
+            self.kin_pins.set_pins(rows['wl'], unit, style.PIN_COLORS, wl_c)
+            self.spec_pins.set_pins(rows['t'], self.ds.t_unit, style.PIN_COLORS, t_c)
+        else:
+            axis, index, value = preview
+            if index >= 0:
+                pin, _, valid = rows[axis][index]
+                rows[axis][index] = pin, value, valid
         problems = []
 
         def norm(x, y, at):
@@ -248,13 +283,13 @@ class ExplorePage(Page):
                 problems.append(str(exc)); return y
 
         # colours follow the chips (pin_rows, out-of-range pins included), so a chip and its curve match
-        for i, (pin, w, valid) in enumerate(self.s.pin_rows('wl')):
+        for i, (pin, w, valid) in enumerate(rows['wl']):
             if valid and not pin['hidden']:
                 k = kinetics(self.ds, w, dwl)
                 self.kin.line(k['t'], norm(k['t'], k['y'], t_c), style.PIN_COLORS[i % len(style.PIN_COLORS)], 1.5)
         k = kinetics(self.ds, wl_c, dwl)
         self.kin.line(k['t'], norm(k['t'], k['y'], t_c), style.TEXT, 1.0, dash=True)
-        for i, (pin, t, valid) in enumerate(self.s.pin_rows('t')):
+        for i, (pin, t, valid) in enumerate(rows['t']):
             if valid and not pin['hidden']:
                 sp = spectrum(self.ds, t, dt)
                 self.spec.line(sp['wl'], norm(sp['wl'], sp['y'], wl_c), style.PIN_COLORS[i % len(style.PIN_COLORS)], 1.5)

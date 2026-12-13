@@ -21,6 +21,8 @@ class MainWindow(QMainWindow):
     def __init__(self, session: Session | None = None):
         super().__init__()
         self.s = session or Session()
+        if session is None:
+            self.s.setParent(self)
         self.resize(1440, 900)
         self.setMinimumSize(1180, 720)
 
@@ -133,7 +135,7 @@ class MainWindow(QMainWindow):
         self.columns.setSizes([268, max(500, self.columns.width()-582), 304])
 
     def run_current(self):
-        if self.s.entry is None or self.s._busy:
+        if self.s.entry is None or self.s.is_busy:
             return
         page = self.pages[self.current]
         if self.current == 'pre':

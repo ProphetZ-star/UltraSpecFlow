@@ -172,8 +172,13 @@ class Session(QObject):
         self._pool = QThreadPool.globalInstance()
         self._tasks = set()
         self._busy = 0
+        self.confirm_leave = lambda: True
 
     # ---- datasets -------------------------------------------------------------------------------------------
+    @property
+    def is_busy(self) -> bool:
+        return self._busy > 0
+
     @property
     def entries(self) -> list[Entry]:
         return self.project.entries
@@ -187,7 +192,7 @@ class Session(QObject):
 
     def set_current(self, index: int):
         if index != self.index:
-            if hasattr(self, "confirm_leave") and not self.confirm_leave():
+            if not self.confirm_leave():
                 return
             self.index = index
             self.currentChanged.emit()
@@ -319,7 +324,7 @@ class Session(QObject):
     @recipe_edit
     def set_scope(self, scope: str):
         if scope != self.scope:
-            if hasattr(self, "confirm_leave") and not self.confirm_leave():
+            if not self.confirm_leave():
                 return
             self.scope = scope
             self.scopeChanged.emit()

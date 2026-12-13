@@ -6,7 +6,7 @@ import math
 import re
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
                                QLineEdit, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QToolButton, QVBoxLayout,
                                QWidget)
 
@@ -167,10 +167,13 @@ class NumberEdit(QLineEdit):
         self._exact = None
         self.setText(text)
 
+    def format_value(self, text):
+        return concise(text.strip().replace('−', '-')) if text.strip() else text
+
     def setText(self, text):
         text = '' if text is None else str(text)
         try:
-            shown = concise(text.strip().replace('−', '-')) if text.strip() else text
+            shown = self.format_value(text)
         except ValueError:
             shown = text
         self._exact = (shown, text) if shown != text else None
@@ -181,6 +184,19 @@ class NumberEdit(QLineEdit):
     def text(self) -> str:
         shown = super().text()
         return self._exact[1] if self._exact and shown == self._exact[0] else shown
+
+
+class NumberListEdit(NumberEdit):
+    def __init__(self):
+        super().__init__()
+        self.textEdited.connect(self._manual_edit)
+
+    def _manual_edit(self):
+        self._exact = None
+        self.setToolTip('')
+
+    def format_value(self, text):
+        return ', '.join(f'{v:.4g}' for v in parse_floats(text))
 
 
 def _dot(color, hollow=False) -> QIcon:
@@ -448,16 +464,34 @@ class PinLegend(QScrollArea):
         body.setStyleSheet('background:transparent')
         self.setWidget(body)
         body.setAutoFillBackground(False)
-        self.lay = QHBoxLayout(body)
+        self.lay = QGridLayout(body)
         self.lay.setAlignment(Qt.AlignLeft)
         self.lay.setContentsMargins(2, 1, 2, 1)
         self.lay.setSpacing(1)
         self.setStyleSheet(self.styleSheet() + 'QLabel, QToolButton { font-size: 8pt; }')
         self.hide()
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, 'lay'):
+            self.place()
+
     def place(self, *_):
-        self.widget().setMinimumWidth(self.lay.sizeHint().width())
-        self.setFixedHeight(self.lay.sizeHint().height() + 11)
+        items = [self.lay.itemAt(i).widget() for i in range(self.lay.count())]
+        if not items:
+            return
+        width = self.width()
+        widths = [item.sizeHint().width() + 1 for item in items]
+        columns = len(items) if sum(widths) + 4 <= width else (len(items) + 1) // 2
+        if any(self.lay.getItemPosition(i)[:2] != divmod(i, columns) for i in range(len(items))):
+            while self.lay.count():
+                self.lay.takeAt(0)
+            for i, item in enumerate(items):
+                self.lay.addWidget(item, *divmod(i, columns), Qt.AlignLeft)
+        size = self.lay.sizeHint()
+        self.widget().setMinimumWidth(size.width())
+        bar = self.horizontalScrollBar().sizeHint().height() if size.width() > width else 0
+        self.setFixedHeight(size.height() + bar)
 
     def sync_curves(self, *_):
         clear_layout(self.lay)
@@ -470,7 +504,7 @@ class PinLegend(QScrollArea):
             color = QColor(pen).name() if isinstance(pen, (str, QColor)) else style.TEXT_2
             key = label('● ' + curve.name())
             key.setStyleSheet(f'color:{color}; padding: 2px 6px')
-            self.lay.addWidget(key)
+            self.lay.addWidget(key, 0, self.lay.count(), Qt.AlignLeft)
             key.show()
         self.place()
         self.setVisible(bool(self.lay.count()) and self.expanded)
@@ -491,14 +525,14 @@ def external_plot(plot):
 class CursorLegend(PinLegend):
     def set_pins(self, pins, unit, colors, cursor):
         clear_layout(self.lay)
-        self.lay.addWidget(label(f'┄ 光标 {fmt(cursor, 5)} {unit}', 'quiet'))
+        self.lay.addWidget(label(f'┄ 光标 {fmt(cursor, 5)} {unit}', 'quiet'), 0, self.lay.count(), Qt.AlignLeft)
         if not pins:
-            self.lay.addWidget(label('右键二维图钉住', 'quiet'))
+            self.lay.addWidget(label('右键二维图钉住', 'quiet'), 0, self.lay.count(), Qt.AlignLeft)
         for i, (pin, v, available) in enumerate(pins):
             text = f'{fmt(v, 5)} {unit}' if v is not None else f'{fmt(pin["value"])} {pin["unit"]}'
             c = Chip(i, text if available else text + '（超范围）', colors[i % len(colors)], pin['hidden'] or not available)
             c.toggled.connect(self.toggled); c.removed.connect(self.removed); c.edited.connect(self.edited)
-            self.lay.addWidget(c)
+            self.lay.addWidget(c, 0, self.lay.count(), Qt.AlignLeft)
         # Qt normally queues showing new children of an already visible layout.
         # Hidden rows contribute zero size until then, even if the plot never resizes.
         for i in range(self.lay.count()):

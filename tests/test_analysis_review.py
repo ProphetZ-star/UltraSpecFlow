@@ -140,6 +140,8 @@ def test_peak_series_positions(win, tmp_path):
         s.store_series(plan,s.calculate_series(plan))
     for r in p.batch.records():
         assert 'values' in s.series_record(s.entry,'peaks',r['settings'])
+    p.batch.add_all()
+    assert [r['title'] for r in s.project.figures] == ['光谱峰拟合 · 0 ps', '光谱峰拟合 · 1 ps']
     p.batch.select(0)
     p.delay.setText('1')
     assert p.current() and p.result.delay == 0.

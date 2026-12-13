@@ -364,7 +364,7 @@ class Sidebar(QFrame):
                 act.triggered.connect(lambda _=False, n=n: self._add(n))
 
     def _add(self, name):
-        if hasattr(self.s,'confirm_leave') and not self.s.confirm_leave():
+        if not self.s.confirm_leave():
             return
         self.s.add_step(name)
         self.stepClicked.emit(name)
