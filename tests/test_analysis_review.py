@@ -168,3 +168,35 @@ def test_switch_while_running(win, tmp_path, monkeypatch):
     done(work())
     assert len(s.history(original,'fit')) == 2
     assert not s.history(s.entry,'fit') and f.result is None
+
+
+def test_one_curve_list_with_status(win):
+    # The 来源 picker is the only list of curves; pins carry the status of their own results.
+    s, f = win.s, win.pages['fit']
+    assert f.batch.box is f.source
+    s.pin('wl', 532.)
+    s.pin('wl', 604.)
+    f.batch.batch()
+    win.wait()
+    pins = [f.source.itemText(i) for i in range(f.source.manual)]
+    assert len(pins) >= 2 and all(t.endswith(('已拟合', '有警告')) for t in pins[:2])
+    assert not any(other for _, _, other in f.batch.options)
+    f.source.activated.emit(0)
+    assert f.batch.cfg['center'] == 532. and f.source.currentIndex() == 0
+
+
+def test_manual_result_is_not_listed_as_other(win):
+    s, f = win.s, win.pages['fit']
+    f.run()
+    win.wait()
+    manual = f.source.manual
+    assert f.source.currentIndex() == manual and f.source.itemText(manual).startswith('手动输入 · 604')
+    assert not any(other for _, _, other in f.batch.options)
+    f.center_wl.setText('603')         # typed elsewhere: the 604 result becomes one saved at another position
+    f.batch.refresh()
+    assert f.source.currentIndex() == manual and f.source.itemText(manual) == '手动输入'
+    others = [i for i, (_, _, other) in enumerate(f.batch.options) if other]
+    assert len(others) == 1 and f.source.itemText(others[0]).startswith('其他已保存 · 604')
+    f.source.activated.emit(others[0])     # choosing it brings its window back
+    assert f.center_wl.text() == '604.0' and f.source.currentIndex() == manual
+    assert not any(other for _, _, other in f.batch.options)

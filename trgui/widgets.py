@@ -193,12 +193,14 @@ def _dot(color, hollow=False) -> QIcon:
 
 class SourcePicker(QComboBox):
     """Which Explore curve a fit page uses: the visible pins (in their chip colours), then the cursor, and
-    「手动输入」 for a typed value. picked(value) is emitted only when the user chooses a curve."""
+    「手动输入」 for a typed value. The fit page may append saved results at other positions after these (see
+    add_extra). picked(value) is emitted only when the user chooses a pin or the cursor."""
     picked = Signal(float)
 
     def __init__(self):
         super().__init__()
         self.pins = 0
+        self.base = []                 # the texts set_sources gave, before any status was added
         self.activated.connect(self._activated)
 
     def set_sources(self, sources, unit, current=None):
@@ -213,12 +215,36 @@ class SourcePicker(QComboBox):
                     self.addItem(_dot(style.PIN_COLORS[chip % len(style.PIN_COLORS)]),
                                  f'{concise(value)} {unit} · 钉点 {self.pins}', float(value))
             self.addItem('手动输入', None)
+            self.base = [self.itemText(i) for i in range(self.count())]
         self.show_value(current)
 
+    @property
+    def manual(self) -> int:
+        """The index of 「手动输入」."""
+        return len(self.base) - 1
+
+    def clear_extra(self):
+        """Drop the appended items and any status text, back to what set_sources gave."""
+        with QSignalBlocker(self):
+            while self.count() > len(self.base):
+                self.removeItem(self.count() - 1)
+            for i, text in enumerate(self.base):
+                self.setItemText(i, text)
+                self.setItemData(i, None, Qt.ToolTipRole)
+
+    def add_extra(self, text, tip=''):
+        with QSignalBlocker(self):
+            self.addItem(_dot(style.TEXT_3, True), text, None)
+            i = self.count() - 1
+            self.setItemData(i, QColor(style.TEXT_3), Qt.ForegroundRole)
+            if tip:
+                self.setItemData(i, tip, Qt.ToolTipRole)
+        return i
+
     def show_value(self, value):
-        index = self.count() - 1
+        index = self.manual
         if value is not None:
-            for i in range(self.count() - 1):
+            for i in range(self.manual):
                 v = self.itemData(i)
                 if abs(v - value) <= 1e-9 * max(1., abs(v)):
                     index = i
@@ -227,7 +253,7 @@ class SourcePicker(QComboBox):
             self.setCurrentIndex(index)
 
     def _activated(self, index):
-        value = self.itemData(index)
+        value = self.itemData(index) if index < self.manual else None
         if value is not None:
             self.picked.emit(float(value))
 

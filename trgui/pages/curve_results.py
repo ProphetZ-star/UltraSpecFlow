@@ -3,26 +3,27 @@ import csv
 import json
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QComboBox, QFileDialog, QMenu, QMessageBox
+from PySide6.QtWidgets import QFileDialog, QMenu, QMessageBox
 
 from ..widgets import button, hbox, label
 
 
 class CurveResults:
+    """Per-curve results of one fit page. The page's 来源 picker is the one list of curves: each pin, the cursor
+    and 「手动输入」 carry the status of the result at that position, and results saved at other positions follow
+    in grey as 「其他已保存」."""
+
     def __init__(self, page, panel, mode):
         self.page, self.s, self.mode = page, page.s, mode
         self.axis, self.coord = ('wl','center') if mode == 'fit' else ('t','delay')
-        self.box = QComboBox()
-        self.box.setMinimumContentsLength(8)
-        self.box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.box = page.source
         self.box.setContextMenuPolicy(Qt.CustomContextMenu)
         self.box.customContextMenuRequested.connect(self.menu)
         self.box.activated.connect(self.select)
-        panel.body.insertWidget(2, self.box)
+        self.box.setToolTip('选择要拟合或查看的曲线。灰色为其他位置保存的结果；右键可删除当前曲线的结果。')
         self.note = label('', 'quiet', wrap=True)
         self.note.hide()
-        panel.body.insertWidget(3, self.note)
+        panel.body.insertWidget(panel.body.indexOf(page.source_note) + 1, self.note)
         self.all = button('拟合全部', '', self.batch)
         self.queue = button('全部加入', 'small', self.add_all)
         self.csv = button('导出全部', 'small', self.export)
@@ -32,6 +33,7 @@ class CurveResults:
         self.s.busyChanged.connect(self.busy)
         self.cache = {}
         self.failed = {}
+        self.options = []
         self.s.entriesChanged.connect(self.cache.clear)
         self.s.entriesChanged.connect(self.failed.clear)
         self.cfg = None
@@ -60,62 +62,69 @@ class CurveResults:
         pins = [v for v,i in sources if i is not None]
         return list(dict.fromkeys(pins or [v for v,i in sources]))
 
+    def status(self, draft, cfg, rec):
+        """'' for a position without a result, else its state."""
+        failure = self.failed.get((id(self.s.entry), self.key(cfg)))
+        if failure:
+            return '失败，保留上次结果' if rec else '失败'
+        if not rec:
+            return ''
+        if draft and dict(draft, **{self.coord: cfg[self.coord]}) != rec['settings']:
+            return '参数已修改'
+        return '有警告' if rec.get('warnings') else '已拟合'
+
     def refresh(self):
-        p = self.page
-        if not self.s.entry:
+        p, box = self.page, self.box
+        if not self.s.entry or not box.base:
             return
         try:
             draft = p.settings()
         except ValueError:
             draft = {}
-        self.box.clear()
         targets = self.targets()
-        active = self.key(self.cfg) if self.cfg and p.result is not None else None
         records = {self.key(r['settings']):r for r in self.records()}
-        self.options = []
         self.all.setText(f'拟合全部（{len(targets)} 条）')
         self.all.setEnabled(bool(targets) and not self.s._busy)
         self.queue.setEnabled(bool(records))
         self.csv.setEnabled(bool(records))
-        options = [(dict(draft, **{self.coord:x}),False) for x in targets]
-        keys = {self.key(c) for c,_ in options}
-        options.extend((r['settings'],True) for k,r in records.items() if k not in keys)
-        for cfg,other in options:
-            key = self.key(cfg)
-            rec = records.get(key)
-            status = '未拟合'
-            if rec:
-                status = '有警告' if rec.get('warnings') else '已拟合'
-                if dict(draft, **{self.coord:cfg[self.coord]}) != rec['settings']:
-                    status = '参数已修改'
-            failure = self.failed.get((id(self.s.entry),key))
+        unit = draft.get('wl_unit', p._unit or '') if self.mode == 'fit' else 'ps'
+        box.clear_extra()
+        self.options, shown = [], set()
+        for i in range(len(box.base)):
+            value = box.itemData(i) if i < box.manual else draft.get(self.coord)
+            cfg = dict(draft, **{self.coord: value}) if draft and value is not None else None
+            rec = records.get(self.key(cfg)) if cfg else None
+            if cfg:
+                shown.add(self.key(cfg))
+            state = self.status(draft, cfg, rec) if cfg else ''
+            if i < box.manual:
+                text = box.base[i] + (f' · {state}' if state else '')
+            else:
+                text = f'手动输入 · {cfg[self.coord]:.7g} {unit} · {state}' if state else box.base[i]
+            box.setItemText(i, text)
+            failure = self.failed.get((id(self.s.entry), self.key(cfg))) if cfg else None
             if failure:
-                status = '失败，保留上次结果' if rec else '失败'
-            unit = cfg.get('wl_unit','') if self.mode == 'fit' else 'ps'
-            text = f"{cfg[self.coord]:.7g} {unit} · {status}"
-            self.box.addItem(('其他已保存 · ' if other else '') + text)
-            i = len(self.options)
-            self.options.append((cfg,rec,other))
-            if other:
-                self.box.setItemData(i, QColor('#717984'), Qt.ForegroundRole)
-            if failure:
-                self.box.setItemData(i,failure,Qt.ToolTipRole)
-            if key == active or (not active and draft.get(self.coord)==cfg[self.coord]):
-                self.box.setCurrentIndex(i)
-        if active is None and not any(c.get(self.coord)==draft.get(self.coord) for c,_,_ in self.options):
-            self.box.setCurrentIndex(-1)
-        self.box.setPlaceholderText('手动输入')
-        self.box.setToolTip('切换查看各条曲线的结果。右键可删除其他已保存结果。')
+                box.setItemData(i, failure, Qt.ToolTipRole)
+            self.options.append((cfg, rec, False))
+        for key, rec in records.items():
+            if key in shown:
+                continue
+            cfg = rec['settings']
+            unit_ = cfg.get('wl_unit', '') if self.mode == 'fit' else 'ps'
+            state = self.status(draft, cfg, rec)
+            box.add_extra(f'其他已保存 · {cfg[self.coord]:.7g} {unit_} · {state}', self.failed.get((id(self.s.entry), key), ''))
+            self.options.append((cfg, rec, True))
+        box.show_value(draft.get(self.coord))
         self.note.setText('参数已修改，当前显示上次拟合结果')
-        self.note.setVisible(bool(active and draft != self.cfg))
+        self.note.setVisible(bool(self.cfg and p.result is not None and draft != self.cfg))
 
     def menu(self,pos):
         idx = self.box.currentIndex()
-        if idx < 0 or not self.options[idx][2]:
+        if not 0 <= idx < len(self.options) or not self.options[idx][1]:
             return
         cfg,rec,_ = self.options[idx]
         menu = QMenu(self.box)
-        delete = menu.addAction('删除此保存结果')
+        delete = menu.addAction('删除这条曲线的拟合结果')
         if menu.exec(self.box.mapToGlobal(pos)) != delete:
             return
         if QMessageBox.question(self.box,'删除结果','删除此曲线的拟合记录？',QMessageBox.Yes|QMessageBox.No,QMessageBox.No) != QMessageBox.Yes:
@@ -148,12 +157,18 @@ class CurveResults:
             p.edited()
 
     def select(self,index):
-        if index < 0:
+        if not 0 <= index < len(self.options):
             return
-        cfg,rec,_ = self.options[index]
+        cfg,rec,other = self.options[index]
         p = self.page
-        box = p.center_wl if self.mode == 'fit' else p.delay
-        box.setText(str(cfg[self.coord]))
+        if other:
+            # The picker's own handler only fills pins and the cursor; a saved result brings back its window.
+            box = p.center_wl if self.mode == 'fit' else p.delay
+            width = p.half if self.mode == 'fit' else p.width
+            box.setText(str(cfg[self.coord]))
+            width.setText(str(cfg['half_width']) if self.mode == 'fit' else f"{100 * cfg.get('rel_width', .05):g}")
+        if cfg is None:
+            return
         if not rec:
             self.clear()
             return
@@ -233,6 +248,8 @@ class CurveResults:
                 except ValueError:
                     selected = None
                 cfg,r = next(((c,v) for c,v in good if c[self.coord] == selected),good[-1])
+                if cfg[self.coord] != selected:
+                    box.setText(str(cfg[self.coord]))      # the picker and the input follow the curve shown
                 self.display(cfg,r)
             self.refresh()
             s.message.emit(f'成功 {len(good)} / {len(rows)} 条，失败项可悬停查看原因')
