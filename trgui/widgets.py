@@ -7,7 +7,7 @@ import re
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QToolButton, QVBoxLayout,
+                               QLineEdit, QPushButton, QScrollArea, QSizePolicy, QStyledItemDelegate, QSpinBox, QToolButton, QVBoxLayout,
                                QWidget)
 
 from . import style
@@ -121,6 +121,25 @@ def dataset_summary(ds):
         rounds += f'（使用 {len(ds.rounds_in_use)} 轮）'
     return (f'{ds.kind} · {len(ds.t)} 个延时 × {len(ds.wl)} 个光谱点 · {rounds} · '
             f'{ds.t.min():g}…{ds.t.max():g} {ds.t_unit} · {ds.wl.min():.1f}…{ds.wl.max():.1f} {ds.wl_unit}')
+
+
+class InitialDelegate(QStyledItemDelegate):
+    # Leave EditRole and the underlying string untouched, even during a rebuild.
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        if option.text and option.text == index.data(Qt.UserRole):
+            option.text = concise(option.text)
+
+    def setModelData(self, editor, model, index):
+        # One notification: changing tooltip first would reload the old editor value.
+        model.setItemData(index, {Qt.EditRole: editor.text(), Qt.UserRole: None,
+                                  Qt.ToolTipRole: '双击填写初值，留空时由模型估计'})
+
+
+def loaded_initial(item, text):
+    item.setText(text)
+    item.setData(Qt.UserRole, text)
+    item.setToolTip('精确值：' + text if text else '双击填写初值，留空时由模型估计')
 
 
 def mark_input(item):
@@ -505,7 +524,7 @@ class PinLegend(QScrollArea):
         self.setFixedHeight(size.height() + bar)
 
     def sync_curves(self, *_):
-        clear_layout(self.lay)
+        entries = []
         for curve in self.plot.listDataItems():
             if not curve.name():
                 continue
@@ -513,7 +532,13 @@ class PinLegend(QScrollArea):
             if isinstance(pen, QPen):
                 pen = pen.color()
             color = QColor(pen).name() if isinstance(pen, (str, QColor)) else style.TEXT_2
-            key = label('● ' + curve.name())
+            entries.append((curve.name(), color))
+        self.set_entries(entries)
+
+    def set_entries(self, entries):
+        clear_layout(self.lay)
+        for name, color in entries:
+            key = label('● ' + name)
             key.setStyleSheet(f'color:{color}; padding: 2px 6px')
             self.lay.addWidget(key, 0, self.lay.count(), Qt.AlignLeft)
             key.show()

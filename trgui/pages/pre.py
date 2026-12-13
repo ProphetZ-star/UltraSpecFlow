@@ -60,7 +60,7 @@ class PrePage(Page):
         self.views.addWidget(gen)
         # rounds
         self.r_card = Card('每轮与中位矩阵的相关系数 · 点柱子切换保留 / 剔除（存为本数据覆盖）')
-        self.r_plot = pg.PlotWidget(); styled_plot(self.r_plot.getPlotItem(), '轮次', '相关系数 r')
+        self.r_plot = pg.PlotWidget(enableMenu=False); styled_plot(self.r_plot.getPlotItem(), '轮次', '相关系数 r')
         self.r_plot.scene().sigMouseClicked.connect(self._round_click)
         self.r_note = label('', 'lbl', wrap=True)
         self.r_empty = label('', 'quiet', wrap=True); self.r_empty.setAlignment(Qt.AlignCenter); self.r_empty.hide()
@@ -73,7 +73,7 @@ class PrePage(Page):
         self.views.addWidget(self.c_card)
         # svd
         self.v_card = Card('奇异值（对数）· 虚线为保留的分量数 k')
-        self.v_plot = pg.PlotWidget(); styled_plot(self.v_plot.getPlotItem(), '分量', 'log₁₀ 奇异值')
+        self.v_plot = pg.PlotWidget(enableMenu=False); styled_plot(self.v_plot.getPlotItem(), '分量', 'log₁₀ 奇异值')
         self.v_card.add(self.v_plot)
         self.views.addWidget(self.v_card)
         lay.addWidget(self.views, 1)

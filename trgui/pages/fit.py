@@ -15,7 +15,7 @@ from trcore.export import fit_table
 from trcore.slices import kinetics
 
 from .. import style
-from ..widgets import NumberEdit, SourcePicker, mark_input, source_title
+from ..widgets import external_plot, InitialDelegate, loaded_initial, NumberEdit, SourcePicker, mark_input, source_title
 from ..log_text import log_text
 from ..plotting import CurvePlot, align_left_axes, spectral_title
 from ..widgets import (Card, Segmented, button, checkbox, field, fit_checkbox, fmt, hbox, hr, label, parse_float, sec)
@@ -59,13 +59,14 @@ class FitPage(Page):
         self.resid.setXLink(self.curve)
         align_left_axes(self.curve, self.resid)
         self.curve.getPlotItem().getAxis('bottom').setStyle(showValues=False)  # the residual plot carries the time ticks
-        self.curve_card.add(self.curve, 3)
+        self.curve_card.add(external_plot(self.curve), 3)
         self.curve_card.add(self.resid, 1)
         content.addWidget(self.curve_card)
 
         self.table_card = Card('参数 · 填“初值”作为起点；勾“固定”则保持该值不拟合')
         self.export_btn = self.table_card.add_head(button('导出参数表…', 'small', self.export_table))
         self.table = QTableWidget(0, 6)
+        self.table.setItemDelegateForColumn(1, InitialDelegate(self.table))
         self.table.setHorizontalHeaderLabels(['参数', '初值（输入）', '拟合值', '± 局部', '± 轮间', '固定'])
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(24)
@@ -81,17 +82,15 @@ class FitPage(Page):
         self.switch = Switch(content, self.empty())
         self.mode = Segmented([('kinetics', '动力学'), ('peaks', '光谱峰拟合')], 'kinetics')
         outer.addWidget(hbox(self.mode, None))
-        self.peak = PeakPage(session, window)
+        self._peak = None
         self.views = QStackedWidget()
         self.views.addWidget(self.switch)
-        self.views.addWidget(self.peak.center)
         outer.addWidget(self.views)
         with self._sync():
             self._build_panel()
         dynamics_panel = self.panel
         self.panel = QStackedWidget()
         self.panel.addWidget(dynamics_panel)
-        self.panel.addWidget(self.peak.panel)
         self.mode.changed.connect(lambda *_: self.refresh())
         self.table.itemChanged.connect(self._edited)
         for field in (self.center_wl, self.half):
@@ -305,7 +304,7 @@ class FitPage(Page):
             if name == 'offset' and offset == 'pre_t0':
                 continue
             if name not in ('t0', 'fwhm'):
-                self.table.item(i, 1).setText(_number(initial.get(name)))
+                loaded_initial(self.table.item(i, 1), _number(initial.get(name)))
                 self.table.cellWidget(i, FIX_COL).findChild(QCheckBox).setChecked(name in fixed)
 
     def _update_source(self):
@@ -326,12 +325,28 @@ class FitPage(Page):
         self.source.show_value(self._center_value())
 
     # ---- refresh / draw ---------------------------------------------------------------------------------------
+    @property
+    def peak(self):
+        if self._peak is None:
+            self._peak = PeakPage(self.s, self.win)
+            self.views.addWidget(self._peak.center)
+            self.panel.addWidget(self._peak.panel)
+        return self._peak
+
+    def leave_comparison(self):
+        self.batch.compare.leave()
+        if self._peak is not None:
+            self._peak.batch.compare.leave()
+
     def refresh(self):
         if self.s.fit_center is not None:
             self.mode.setValue('kinetics')
         peaks = self.mode.value() == 'peaks'
-        inactive = self.batch if peaks else self.peak.batch
-        inactive.compare.leave()
+        if peaks:
+            self.batch.compare.leave()
+            self.views.setCurrentWidget(self.peak.center)
+        elif self._peak is not None:
+            self._peak.batch.compare.leave()
         self.views.setCurrentIndex(int(peaks))
         self.panel.setCurrentIndex(int(peaks))
         self.panel.setEnabled(self.s.entry is not None)
@@ -439,6 +454,7 @@ class FitPage(Page):
         self.curve.set_scale(mode); self.resid.set_scale(mode)
         if self.batch.compare.active:
             return
+        self.curve.legend_strip.hide()
         self.curve.reset(); self.resid.reset()
         ds = self.s.fit_dataset(cfg.get('skip_svd',True) if self.result else self.skip_svd.isChecked())
         try:
@@ -480,12 +496,15 @@ class FitPage(Page):
         n = self.n.value() if model == 'exp' else 1
         from trcore.fit import _names
         names = _names(model, n) + ['t0', 'fwhm'] + (['offset'] if self.offset.currentData() != 'none' else [])
+        loaded = set()
         old = {}
         for i in range(self.table.rowCount()):
             it = self.table.item(i, 0)
             if it is not None:
                 given = self.table.item(i, 1)       # only what the user typed: not '—' or the pre-t0 label
                 box = self.table.cellWidget(i, FIX_COL).findChild(QCheckBox)
+                if given.text() == given.data(Qt.UserRole):
+                    loaded.add(it.data(Qt.UserRole))
                 old[it.data(Qt.UserRole)] = ((given.text(), box.isChecked()) if given.flags() & Qt.ItemIsEditable
                                              else ('', False))
         self.table.setRowCount(len(names))
@@ -510,14 +529,19 @@ class FitPage(Page):
                 else:
                     b.setToolTip('按手动窗口或初始 t₀ − 2·FWHM 确定基线')
             fitted = r.values.get(name) if r is not None else None
-            v = QTableWidgetItem(fmt(fitted, 5) if fitted is not None else '—'); v.setFlags(Qt.ItemIsEnabled)
+            v = QTableWidgetItem(fmt(fitted, 4) if fitted is not None else '—'); v.setFlags(Qt.ItemIsEnabled)
             se = r.stderr.get(name) if r is not None else None
             rs = (r.round_se or {}).get(name) if r is not None else None
-            c = QTableWidgetItem(fmt(se, 3) if se is not None else '—'); c.setFlags(Qt.ItemIsEnabled)
-            d = QTableWidgetItem(fmt(rs, 3) if rs is not None else '—'); d.setFlags(Qt.ItemIsEnabled)
+            c = QTableWidgetItem(fmt(se, 2) if se is not None else '—'); c.setFlags(Qt.ItemIsEnabled)
+            d = QTableWidgetItem(fmt(rs, 2) if rs is not None else '—'); d.setFlags(Qt.ItemIsEnabled)
+            for cell, number in ((v, fitted), (c, se), (d, rs)):
+                if number is not None:
+                    cell.setToolTip(str(number))
             for col, it in enumerate((a, b, v, c, d)):
                 if col == 1:
                     mark_input(it)
+                    if name in loaded and it.flags() & Qt.ItemIsEditable:
+                        loaded_initial(it, given)
                 self.table.setItem(i, col, it)
             box = self.table.cellWidget(i, FIX_COL)
             if box is None:

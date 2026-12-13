@@ -33,7 +33,7 @@ class FiguresPage(Page):
         super().__init__(session, window)
         self._filling = False
         outer = QVBoxLayout(self.center); outer.setContentsMargins(4, 8, 4, 8)
-        self.split = split = QSplitter(Qt.Horizontal); split.setChildrenCollapsible(False); split.setHandleWidth(8)
+        self.split = split = QSplitter(Qt.Vertical); split.setChildrenCollapsible(False); split.setHandleWidth(8)
         self.list_card = Card('出图任务')
         self.list_card.add_head(button('复制', 'small', self.duplicate))
         self.list_card.add_head(button('删除', 'small', self.delete))
@@ -64,7 +64,8 @@ class FiguresPage(Page):
         self.prev_info = label('', 'quiet', wrap=True)
         self.prev_card.add(hbox(self.prev_info, margins=(10, 4, 10, 8)), 0)
         split.addWidget(self.prev_card)
-        split.setSizes([620, 360])
+        split.setSizes([340, 660])
+        split.splitterMoved.connect(lambda *_: self._scale_preview())
         outer.addWidget(split)
         self._build_panel()
 
@@ -156,11 +157,6 @@ class FiguresPage(Page):
         return self.s.project.figures[sel[0]] if sel else None
 
     def layout_preview(self):
-        narrow = self.center.width() <= 660
-        self.split.setOrientation(Qt.Vertical if narrow else Qt.Horizontal)
-        spec = self._spec()
-        png = spec.get('png') if spec else None
-        self.prev_card.setVisible(not narrow or bool(png and Path(png).is_file()))
         self._scale_preview()
         self._fit_columns()
 
@@ -168,10 +164,11 @@ class FiguresPage(Page):
         # 预设, 尺寸 and 状态 get their full text plus slack: at fractional display scaling the drawn text is a few
         # pixels wider than Qt measures it, and an exact fit would still be shortened with "…".
         hh = self.table.horizontalHeader()
-        for c in (2, 3, 4):
+        for c in (0, 2, 3, 4):
             texts = [self.table.item(r, c).text() for r in range(self.table.rowCount()) if self.table.item(r, c)]
             need = max([self.table.fontMetrics().horizontalAdvance(t) for t in texts] + [hh.sectionSizeHint(c)])
-            self.table.setColumnWidth(c, need + 20)
+            width = need + 20
+            self.table.setColumnWidth(c, min(width, max(136, self.table.width()//3)) if c == 0 else width)
 
     def _scale_preview(self):
         if self._pixmap is not None and not self._pixmap.isNull():

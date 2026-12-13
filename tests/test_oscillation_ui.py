@@ -56,6 +56,7 @@ def test_global_oscillation(win):
     a.run()
     win.wait()
     p = open_osc(win)
+    assert p.index == np.nanargmax(np.nanmean(p.y**2, axis=0))
     assert p.kind == 'global'
     p.run()
     win.wait()
@@ -63,11 +64,15 @@ def test_global_oscillation(win):
     assert p.result.values.shape[1] == len(a.result.wl)
     p.view.setValue('map')
     p.render()
+    assert p.cancel.isHidden()
+    assert not p.bar.getAxis('left').isVisible()
     p.graph.setXRange(531.5, 533.5, padding=0)
     p.graph.setYRange(.1, .2, padding=0)
     rows = plot_rows(p.graph)
     assert len(rows[0]) == 3 and float(rows[0][1]) == 532
     assert len(rows)>1 and all(.1 <= float(row[0]) <= .2 for row in rows[1:])
+    p.graph.reset_view()
+    np.testing.assert_allclose(p.graph.vb.viewRange()[0], [485, 791.5])
     p.channel.setCurrentIndex(2)
     assert p.index == 2
     p.view.setValue('line')

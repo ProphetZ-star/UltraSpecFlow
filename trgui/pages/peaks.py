@@ -6,7 +6,7 @@ from ..widgets import Card, button, checkbox, label, sec, field, fmt, hbox, hr, 
 from ..plotting import spectral_title, CurvePlot, align_left_axes
 from .. import style
 from ..widgets import external_plot
-from ..widgets import NumberEdit, SourcePicker, mark_input, source_title
+from ..widgets import InitialDelegate, loaded_initial, NumberEdit, SourcePicker, mark_input, source_title
 from .base import Page
 from .comparison import table_stack
 from .curve_results import CurveResults
@@ -37,6 +37,7 @@ class PeakPage(Page):
         box = Card('峰参数 · 初值留空自动估计')
         self.export = box.add_head(button('导出参数表…', 'small', self.export_csv))
         self.table = QTableWidget(0, 5)
+        self.table.setItemDelegateForColumn(1, InitialDelegate(self.table))
         self.table.setHorizontalHeaderLabels(['参数', '初值', '拟合值', '标准误', '固定'])
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(24)
@@ -102,6 +103,9 @@ class PeakPage(Page):
     def rebuild(self, *_, initial=None, fixed=()):
         if self.loading or self.s.entry is None:
             return
+        loaded = (set(initial) if initial is not None else
+                  {k for i,k in enumerate(self.names) if self.table.item(i, INIT_COL).text()
+                   == self.table.item(i, INIT_COL).data(Qt.UserRole)})
         if initial is None:
             initial = {k:self.table.item(i,INIT_COL).text() for i,k in enumerate(self.names)}
             fixed = {k for i,k in enumerate(self.names) if self.fixed_box(i).isChecked()}
@@ -127,6 +131,8 @@ class PeakPage(Page):
                         it.setFlags(Qt.ItemIsEnabled)
                     if j == INIT_COL:
                         mark_input(it)
+                        if key in loaded and not area:
+                            loaded_initial(it, value)
                     self.table.setItem(i, j, it)
                 # Reuse the row's box like the kinetics table: replacing a cell widget leaves the old one
                 # painted until Qt deletes it.
@@ -260,6 +266,7 @@ class PeakPage(Page):
             for i in range(self.table.rowCount()):
                 for j in (VALUE_COL, ERR_COL):
                     self.table.item(i,j).setText('—')
+                    self.table.item(i,j).setToolTip('')
         self.preview()
 
     def preview(self):
@@ -324,8 +331,10 @@ class PeakPage(Page):
         self.add.setEnabled(True); self.export.setEnabled(True)
         with QSignalBlocker(self.table):
             for i,k in enumerate(self.names):
-                self.table.item(i,VALUE_COL).setText(fmt(r.values.get(k), 7))
-                self.table.item(i,ERR_COL).setText(fmt(r.errors.get(k), 4) or '—')
+                for col, number, digits in ((VALUE_COL, r.values.get(k), 4), (ERR_COL, r.errors.get(k), 2)):
+                    cell = self.table.item(i, col)
+                    cell.setText(fmt(number, digits) or '—')
+                    cell.setToolTip(str(number) if number is not None else '')
         desc = 'χ²ᵣ（按轮间标准误加权）' if r.weighted else '残差方差（未加权，信号²）'
         self.status.setText(f'{desc} = {r.chi:.6g} · {len(r.x)} 点')
         self.warn.setText('；'.join(r.warnings))

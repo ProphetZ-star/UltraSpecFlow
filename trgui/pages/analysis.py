@@ -2,6 +2,7 @@
 number of components. Series fits and trends live in a separate view."""
 from __future__ import annotations
 
+from functools import cached_property
 from types import SimpleNamespace
 
 import numpy as np
@@ -14,7 +15,7 @@ from trcore.globalfit import svd
 from trcore.model import Signal
 
 from .. import style
-from ..widgets import NumberEdit, NumberListEdit, external_plot
+from ..widgets import NumberEdit, NumberListEdit, PinLegend, external_plot
 from ..log_text import log_text
 from ..plotting import spectral_title, CurvePlot, MapView, styled_plot
 from ..widgets import (Card, Segmented, button, checkbox, field, fit_checkbox, fmt, hbox, hr, label, parse_float, parse_floats, sec)
@@ -53,11 +54,26 @@ class AnalysisPage(Page):
         self.p_spec = CurvePlot(time_axis=False)
         self.p_conc = CurvePlot(time_axis=True)
         self.p_resid = MapView()
-        svdw = QWidget(); sl = QHBoxLayout(svdw); sl.setContentsMargins(0, 0, 0, 0); sl.setSpacing(4)
-        self.p_s = pg.PlotWidget(); styled_plot(self.p_s.getPlotItem(), '分量', 'log₁₀ 奇异值')
+        svdw = QWidget()
+        sl = QVBoxLayout(svdw)
+        sl.setContentsMargins(0, 0, 0, 0)
+        self.svd_split = QSplitter(Qt.Horizontal)
+        vectors = QSplitter(Qt.Vertical)
+        for splitter in (self.svd_split, vectors):
+            splitter.setChildrenCollapsible(False)
+            splitter.setHandleWidth(6)
+        self.p_s = pg.PlotWidget(enableMenu=False); styled_plot(self.p_s.getPlotItem(), '分量', 'log₁₀ 奇异值')
         self.p_u = CurvePlot(time_axis=True, x_title='延时 (ps)', y_title='时间向量 u')
         self.p_v = CurvePlot(time_axis=False, y_title='光谱向量 v')
-        sl.addWidget(self.p_s, 2); sl.addWidget(self.p_u, 3); sl.addWidget(self.p_v, 3)
+        self.svd_split.addWidget(self.p_s)
+        self.svd_split.addWidget(vectors)
+        vectors.addWidget(self.p_u)
+        vectors.addWidget(self.p_v)
+        self.svd_split.setSizes([360, 640])
+        vectors.setSizes([300, 300])
+        sl.addWidget(self.svd_split, 1)
+        self.svd_legend = PinLegend(self.p_u)
+        sl.addWidget(self.svd_legend)
         for w in (external_plot(self.p_spec), external_plot(self.p_conc), self.p_resid, svdw):
             self.views.addWidget(w)
         self.view_card.add(self.views)
@@ -74,18 +90,25 @@ class AnalysisPage(Page):
         g.addWidget(self.tau_card)
         g.setSizes([500, 220])
         self.stack.addWidget(g)
-        self.series = SeriesPage(session, window)
-        self.stack.addWidget(self.series.center)
-        self.oscillation = OscillationPage(session, window)
-        self.stack.addWidget(self.oscillation.center)
         self.switch = Switch(content, self.empty())
         outer.addWidget(self.switch)
         self._build_panel()
         global_panel = self.panel
         self.panel = QStackedWidget()
         self.panel.addWidget(global_panel)
-        self.panel.addWidget(self.series.panel)
-        self.panel.addWidget(self.oscillation.panel)
+
+    def _attach(self, page):
+        self.stack.addWidget(page.center)
+        self.panel.addWidget(page.panel)
+        return page
+
+    @cached_property
+    def series(self):
+        return self._attach(SeriesPage(self.s, self.win))
+
+    @cached_property
+    def oscillation(self):
+        return self._attach(OscillationPage(self.s, self.win))
 
     def _build_panel(self):
         p = self.panel
@@ -130,6 +153,7 @@ class AnalysisPage(Page):
             box.textChanged.connect(self.changed)
         for box in (self.k, self.refine):
             box.valueChanged.connect(self.changed)
+        self.k.valueChanged.connect(self.update_svd_emphasis)
         self.model.changed.connect(self.changed)
         for box in (self.multistart, self.fit_fwhm, self.fit_t0, self.skip_svd, self.infinite):
             box.toggled.connect(self.changed)
@@ -215,7 +239,7 @@ class AnalysisPage(Page):
         self.switch.show_content(has)
         self.panel.setEnabled(has)
         key = self.sub.value()
-        index = ['global', 'series', 'oscillation'].index(key)
+        index = 0 if key == 'global' else self.stack.indexOf(getattr(self, key).center)
         self.stack.setCurrentIndex(index)
         self.panel.setCurrentIndex(index)
         if not has:
@@ -269,6 +293,7 @@ class AnalysisPage(Page):
         which = self.view.value()
         self.views.setCurrentIndex(['spectra', 'conc', 'resid', 'svd'].index(which))
         r = self.result
+        self.tau_card.setVisible(r is not None or which != 'svd')
         self._fill_taus(r, ds)
         if which == 'svd':
             self._draw_svd(ds); return
@@ -305,7 +330,18 @@ class AnalysisPage(Page):
             self.p_resid.set_data(view)
             self.view_card.setTitle(f'{view.signal.label} · 均方根残差 {fmt(r.rms, 3)}（各列物理时间，未按啁啾对齐）')
 
+    def update_svd_emphasis(self, *_):
+        k = self.k.value()
+        if hasattr(self, 'cutoff'):
+            self.cutoff.setValue(k + .5)
+        for i, curve in enumerate(self.p_v.listDataItems()):
+            color = pg.mkColor(style.PIN_COLORS[i % len(style.PIN_COLORS)])
+            if i >= k:
+                color.setAlpha(70)
+            curve.setPen(pg.mkPen(color, width=1.4 if i < k else .8))
+
     def _draw_svd(self, ds):
+        self.svd_legend.hide()
         self.p_s.clear(); self.p_u.reset(); self.p_v.reset()
         try:
             d = svd(ds, n=4)
@@ -314,11 +350,16 @@ class AnalysisPage(Page):
         s = d['s'][:15]
         self.p_s.plot(np.arange(1, len(s) + 1), np.log10(s), pen=pg.mkPen(style.ACCENT, width=1.5), symbol='o',
                       symbolSize=6, symbolBrush=style.ACCENT, symbolPen=None)
-        self.p_s.addItem(pg.InfiniteLine(pos=self.k.value() + 0.5, angle=90, pen=pg.mkPen(style.BAD, style=Qt.DashLine)))
+        self.cutoff = pg.InfiniteLine(pos=self.k.value()+.5, angle=90, pen=pg.mkPen(style.BAD, style=Qt.DashLine))
+        self.p_s.addItem(self.cutoff)
+        entries = []
         for i in range(d['u'].shape[1]):
             c = style.PIN_COLORS[i % len(style.PIN_COLORS)]
+            entries.append((f'分量 {i+1}', c))
             self.p_u.line(d['t'], d['u'][:, i] * d['s'][i], c, 1.4)
             self.p_v.line(d['wl'], d['v'][i], c, 1.4)
+        self.update_svd_emphasis()
+        self.svd_legend.set_entries(entries)
         self.p_v.getPlotItem().getAxis('bottom').setLabel(spectral_title(ds.wl_unit))
         self.view_card.setTitle(f'SVD · 前 {d["u"].shape[1]} 个分量（u 已乘奇异值）· {d["rows"].sum()} 行 × {d["cols"].sum()} 列 · 覆盖 {d["coverage"]:.1%}')
 

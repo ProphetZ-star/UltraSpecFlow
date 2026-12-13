@@ -43,12 +43,12 @@ def workspace(tmp_path):
 
 def test_panes_and_pending(workspace):
     w, flush = workspace
-    assert w.logo.geometry().right() < w.tab_buttons['import'].parent().x()
-    assert w.left_switch.x() < w.logo.x() and w.right_switch.x() > w.ds_label.x()
+    assert w.menu_btn.x() < w.left_switch.x() < w.tab_buttons['import'].parent().x()
+    assert w.right_switch.x() > w.ds_label.x()
     w.show_page('fig')
     flush()
     fig = w.pages['fig']
-    assert not fig.prev_card.isVisible()
+    assert fig.prev_card.isVisible()
     w.pane_actions[0].trigger()
     flush()
     assert w.sidebar.isHidden() and fig.prev_card.isVisible()

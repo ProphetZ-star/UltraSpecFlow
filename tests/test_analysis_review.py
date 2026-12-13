@@ -202,3 +202,22 @@ def test_manual_result_is_not_listed_as_other(win):
     f.source.activated.emit(others[0])     # choosing it brings its window back
     assert f.center_wl.text() == '604.0' and f.source.currentIndex() == manual
     assert not any(other for _, _, other in f.batch.options)
+
+
+def test_svd_layout_and_emphasis(win):
+    from PySide6.QtCore import Qt
+    win.show_page('ana')
+    a = win.pages['ana']
+    assert a.svd_split.orientation() == Qt.Horizontal
+    assert a.svd_split.widget(1).orientation() == Qt.Vertical
+    assert a.tau_card.isHidden()
+    curves = a.p_v.listDataItems()
+    assert a.svd_legend.lay.count() == len(curves)
+    a.k.setValue(1)
+    assert curves[0].opts['pen'].widthF() > curves[1].opts['pen'].widthF()
+    a.k.setValue(2)
+    a.run()
+    win.wait()
+    a.view.setValue('svd')
+    a.draw()
+    assert a.result and not a.tau_card.isHidden()

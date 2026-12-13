@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QHeaderView, QSpinBox, QTableW
 
 from trcore.damped import fit_damped
 from .. import style
-from ..plotting import CurvePlot
+from ..plotting import CurvePlot, spectral_title
 from ..widgets import NumberListEdit, Segmented, field, hbox, parse_float, parse_floats
 
 
@@ -31,8 +31,9 @@ class DampedPane:
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.verticalHeader().hide()
         head = self.table.horizontalHeader()
-        head.setSectionResizeMode(QHeaderView.Stretch)
-        head.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        head.setSectionResizeMode(QHeaderView.Interactive)
+        head.setStretchLastSection(True)
+        head.setMinimumSectionSize(45)
         layout.addWidget(self.table)
         page.stack.addWidget(box)
         self.cache = {}
@@ -143,7 +144,7 @@ class DampedPane:
         table.setRowCount(len(r.frequency))
         axis = self.plot.getPlotItem()
         phase = self.view.value() == 'phase'
-        axis.setLabel('bottom', f'光谱轴 ({p.ds.wl_unit})' if shared else f'延时 ({p.ds.t_unit})')
+        axis.setLabel('bottom', spectral_title(p.ds.wl_unit) if shared else f'延时 ({p.ds.t_unit})')
         axis.setLabel('left', ('相位 (rad)' if phase else f'振幅 ({u})') if shared else p.ds.signal.label)
         for i, f in enumerate(r.frequency):
             color = style.PIN_COLORS[i]
@@ -154,7 +155,7 @@ class DampedPane:
                                           (r.tau[i], r.tau_se[i]),
                                           (r.amplitude[i,j], r.amplitude_se[i,j]),
                                           (r.phase[i,j], r.phase_se[i,j])], 1):
-                cell = QTableWidgetItem(f'{v:.{5 if abs(v) >= .001 else 3}g} ± {err:.2g}' if np.isfinite(v) else
+                cell = QTableWidgetItem(f'{v:.4g} ± {err:.2g}' if np.isfinite(v) else
                                         ('不可靠' if k == 4 else '无数据'))
                 cell.setToolTip(f'{v} ± {err}')
                 table.setItem(i, k, cell)
@@ -162,6 +163,11 @@ class DampedPane:
                 self.plot.plot(p.wl, (r.phase if phase else r.amplitude)[i], connect='finite',
                                pen=pg.mkPen(color, width=1.7), name=f'{i+1} · {f*p.scale:.6g} {unit}')
         table.resizeRowsToContents()
+        head = table.horizontalHeader()
+        needed = [max(table.sizeHintForColumn(k), head.sectionSizeHint(k)) + 8 for k in range(5)]
+        spare = max(0, table.viewport().width() - sum(needed))
+        for k, width in enumerate(needed):
+            table.setColumnWidth(k, width + (spare//4 if k else 0))
         table.setFixedHeight(table.horizontalHeader().height()+table.verticalHeader().length()+5)
         if not shared:
             ids = np.argsort(p.t)
@@ -173,7 +179,8 @@ class DampedPane:
         p.bottom.setTitle('蓝 · 残差   红 · 阻尼拟合   '+p.channel.currentText())
         p.trace.getViewBox().autoRange()
         weak = np.count_nonzero(~r.reliable)
-        p.readout.setText(f'{r.points} 点 · {r.t[0]:.5g}–{r.t[-1]:.5g} {p.ds.t_unit} · '
+        location = f'A、φ 为 {p.channel.currentText()} 处 · ' if shared else ''
+        p.readout.setText(location + f'{r.points} 点 · {r.t[0]:.5g}–{r.t[-1]:.5g} {p.ds.t_unit} · '
                           f'偏置 {r.offset[j]:.4g} {u} · 标准误按残差独立假设估计'
                           + (f' · {weak} 处相位不可靠，已留空' if weak else '')
                           + ''.join(' · '+w for w in r.warnings))

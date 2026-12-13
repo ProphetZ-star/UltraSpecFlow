@@ -199,10 +199,12 @@ class Comparison(QObject):
         table = self.table
         table.setColumnCount(len(headers) + len(names))
         units = dict(unit=ds.signal.unit, wl_unit=ds.wl_unit)
-        table.setHorizontalHeaderLabels(headers + [metric_name(k) for k in names])
+        table.setHorizontalHeaderLabels(headers + [
+            metric_name(k) + (f' ({u})' if (u := unit_of(k, units)) else '') for k in names])
         for i, key in enumerate(names, len(headers)):
             table.horizontalHeaderItem(i).setToolTip(f'{key}  {unit_of(key, units)}')
         table.setRowCount(len(rows))
+        entries = []
         changed = False
         for j, (x, chip, rec) in enumerate(rows):
             color = style.PIN_COLORS[chip % len(style.PIN_COLORS)]
@@ -219,6 +221,7 @@ class Comparison(QObject):
                 state += ' · 恢复失败' if key in self.errors else ' · 待恢复'
             try:
                 self.plot_row(x, cfg, r, color, label)
+                entries.append((label, color))
             except ValueError as exc:
                 state = str(exc)
             values = [concise(x), state]
@@ -250,6 +253,7 @@ class Comparison(QObject):
                         error = f' ± {se}' if se is not None else ''
                         item.setToolTip(f'{value}{error} {unit_of(name, units)}')
                 table.setItem(j, col, item)
+        p.curve.legend_strip.set_entries(entries)
         table.resizeColumnsToContents()
         for col in range(table.columnCount()):
             table.setColumnWidth(col, table.columnWidth(col) + 18)

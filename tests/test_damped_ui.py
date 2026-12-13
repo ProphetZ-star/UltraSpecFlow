@@ -9,7 +9,9 @@ def test_doas_switch_save(win, tmp_path):
     win.show_page('ana')
     win.pages['ana'].run()
     win.wait()
+    win.s.cursor = (603., 0.)
     p = open_osc(win)
+    assert p.wl[p.index] == 603.
     d = p.damped
     p.y = np.outer(np.exp(-(p.t-p.t.min())/30)*np.cos(.2*np.pi*p.t),
                    np.linspace(1, 2, len(p.wl)))
@@ -39,6 +41,7 @@ def test_doas_switch_save(win, tmp_path):
     win.s.save_project(path)
     win.s.open_project(path)
     win.wait()
+    assert p.index == 2
     assert not d.cache and d.mode.value() == 'doas'
     assert np.isclose(float(d.freq.text()), .1*p.scale)
     assert not win.s.dirty

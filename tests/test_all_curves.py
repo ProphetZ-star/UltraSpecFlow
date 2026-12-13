@@ -29,6 +29,9 @@ def test_visible_scope_and_draft(win, tmp_path, monkeypatch):
     assert view.active and f.source.kinds[0] == 'all'
     assert f.source.kinds[f.source.manual] == 'manual'
     assert len(f.source.kinds) == len(f.batch.options) == f.source.count()
+    assert f.source.itemText(f.source.manual) == '手动输入'
+    assert f.curve.legend_strip.lay.count() == 3
+    assert any('(ps)' in view.table.horizontalHeaderItem(i).text() for i in range(view.table.columnCount()))
     assert view.table.editTriggers() == QTableWidget.NoEditTriggers
     assert view.table.rowCount() == 3 and view.table.item(2, 1).text() == '未拟合'
     assert view.table.item(0, 1).text() == '参数已修改'
@@ -120,7 +123,10 @@ def test_peaks_compare_no_components(win, tmp_path):
     win.wait()
     assert len(p.curve.listDataItems()) == 4
     assert len(p.resid.listDataItems()) == 2
-    assert p.curve.legend_strip.isHidden() and not p.add.isEnabled()
+    assert not p.curve.legend_strip.isHidden() and not p.add.isEnabled()
+    assert p.curve.legend_strip.lay.count() == 2
+    table = p.batch.compare.table
+    assert any('(nm)' in table.horizontalHeaderItem(i).text() for i in range(table.columnCount()))
     p.source.activated.emit(1)
     assert p.current() and p.add.isEnabled() and p.delay.isEnabled()
     assert len(p.curve.listDataItems()) == 3

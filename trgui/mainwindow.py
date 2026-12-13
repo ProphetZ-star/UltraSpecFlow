@@ -17,6 +17,28 @@ from .widgets import ElidedLabel, label, dataset_summary
 PAGES = [('import', '导入'), ('pre', '预处理'), ('explore', '探索'), ('fit', '拟合'), ('ana', '分析'), ('fig', '出图')]
 
 
+class PageCache(dict):
+    # Build expensive plots only on first access, including cross-page handoffs.
+    def __init__(self, owner, classes):
+        super().__init__()
+        self.owner = owner
+        self.classes = classes
+
+    def __missing__(self, key):
+        w = self.owner
+        page = self.classes[key](w.s, w)
+        self[key] = page
+        w.centers.addWidget(page.center)
+        w.panels.addWidget(page.panel)
+        if key == 'pre':
+            w.pane_actions[0].toggled.connect(page.sync_scope)
+        for name in ('g_map', 'c_map', 'map', 'p_resid'):
+            view = getattr(page, name, None)
+            if hasattr(view, 'hovered'):
+                view.hovered.connect(w.show_hover)
+        return page
+
+
 class MainWindow(QMainWindow):
     def __init__(self, session: Session | None = None):
         super().__init__()
@@ -53,22 +75,15 @@ class MainWindow(QMainWindow):
         outer.addWidget(body, 1)
         self.setCentralWidget(root)
 
-        self.pages = {}
-        for key, _ in PAGES:
-            page = classes['import_' if key == 'import' else key](self.s, self)
-            self.pages[key] = page
-            self.centers.addWidget(page.center); self.panels.addWidget(page.panel)
+        classes['import'] = classes.pop('import_')
+        self.pages = PageCache(self, classes)
         body.setSizes([268, 858, 304])
         for i in (1, 2):
             body.handle(i).setToolTip('拖动调整栏宽')
-        body.splitterMoved.connect(lambda *_: self.pages['fig'].layout_preview())
+        body.splitterMoved.connect(self.layout_figures)
         self._menus()
         self._status()
         self.s.confirm_leave = self.confirm_leave
-        pre = self.pages['pre']
-        for view in (pre.g_map, pre.c_map, self.pages['explore'].map, self.pages['ana'].p_resid):
-            view.hovered.connect(lambda text: self.statusBar().showMessage(text, 1800))
-
         for sig in (self.s.entriesChanged, self.s.currentChanged, self.s.recipeChanged, self.s.pinsChanged,
                     self.s.figuresChanged, self.s.scopeChanged):
             sig.connect(self._data_changed)
@@ -81,9 +96,16 @@ class MainWindow(QMainWindow):
         self._update_top()
 
     # ---- layout ---------------------------------------------------------------------------------------------
+    def show_hover(self, text):
+        self.statusBar().showMessage(text, 1800)
+
+    def layout_figures(self, *_):
+        if 'fig' in self.pages:
+            self.pages['fig'].layout_preview()
+
     def _topbar(self):
         bar = QFrame(); bar.setObjectName('topbar'); bar.setFixedHeight(46)
-        # One bar: menu, data-pane switch and logo on the left, page tabs, the data summary, then the
+        # One bar: menu, data-pane switch on the left, page tabs, the data summary, then the
         # parameter-pane switch on the right (each switch above its pane). The window title names the project.
         lay = QHBoxLayout(bar); lay.setContentsMargins(8, 0, 10, 0); lay.setSpacing(4)
         self.menu_btn = self._icon_button('menu', '菜单')
@@ -93,11 +115,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.menu_btn)
         self.left_switch = self._icon_button('sidebar-left', '收起或展开数据栏')
         lay.addWidget(self.left_switch)
-        self.logo = QLabel()
-        self.logo.setPixmap(self.windowIcon().pixmap(22, 22))
-        lay.addSpacing(4)
-        lay.addWidget(self.logo)
-        lay.addSpacing(18)
+        lay.addSpacing(8)
         tabs = QFrame(); tabs.setObjectName('tabs')
         tl = QHBoxLayout(tabs); tl.setContentsMargins(0, 0, 0, 0); tl.setSpacing(0)
         self.tab_group = QButtonGroup(self); self.tab_buttons = {}
@@ -191,14 +209,13 @@ class MainWindow(QMainWindow):
             action = act('显示' + title, None, checkable=True)
             action.setChecked(True)
             action.toggled.connect(pane.setVisible)
-            action.toggled.connect(lambda _: QTimer.singleShot(0, self.pages['fig'].layout_preview))
+            action.toggled.connect(lambda _: QTimer.singleShot(0, self.layout_figures))
             # The switch mirrors the action: checked = pane shown.
             switch.setCheckable(True)
             switch.setChecked(True)
             switch.toggled.connect(action.setChecked)
             action.toggled.connect(switch.setChecked)
             self.pane_actions.append(action)
-        self.pane_actions[0].toggled.connect(self.pages['pre'].sync_scope)
         act('恢复默认栏宽', self.reset_columns)
         m.addSeparator()
         act('关于 UltraSpecFlow', self.show_about)
@@ -253,8 +270,10 @@ class MainWindow(QMainWindow):
         return {apply:'apply', discard:'discard'}.get(box.clickedButton(), 'cancel')
 
     def confirm_leave(self):
+        if self.current != 'pre' or not self.s.entry:
+            return True
         page = self.pages['pre']
-        if self.current != 'pre' or not self.s.entry or not page.pending():
+        if not page.pending():
             return True
         choice = self.pending_choice()
         if choice == 'apply':
@@ -276,8 +295,7 @@ class MainWindow(QMainWindow):
             return
         if self.current == 'fit' and key != 'fit':
             fit = self.pages['fit']
-            fit.batch.compare.leave()
-            fit.peak.batch.compare.leave()
+            fit.leave_comparison()
             fit.stale = True
         page = self.pages[key]
         if key == 'ana' and self.current != key:
@@ -316,7 +334,7 @@ class MainWindow(QMainWindow):
     def _update_top(self):
         has = self.s.entry is not None
         for key, b in self.tab_buttons.items():
-            b.setEnabled(has or not self.pages[key].needs_data)
+            b.setEnabled(has or not self.pages.classes[key].needs_data)
         e = self.s.entry
         if e is None:
             self.ds_label.setText('')
@@ -331,7 +349,7 @@ class MainWindow(QMainWindow):
             except Exception as exc:
                 self.ds_label.setText(f'{name} · 处理出错：{exc}')
         name = self.s.project.path.name if self.s.project.path else '未命名项目'
-        self.logo.setToolTip(f'UltraSpecFlow {__version__} — {name}{" *" if self.s.dirty else ""}')
+
         self.setWindowTitle(f'UltraSpecFlow — {name}{" *" if self.s.dirty else ""}')
 
     def show_message(self, text):

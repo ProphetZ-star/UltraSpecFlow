@@ -116,16 +116,17 @@ class CurveResults:
             value = draft.get(self.coord) if kind == 'manual' else box.itemData(i)
             cfg = dict(draft, **{self.coord: value}) if draft and value is not None else None
             rec = records.get(self.key(cfg)) if cfg else None
+            duplicate = kind == 'manual' and cfg and self.key(cfg) in shown
             if cfg:
                 shown.add(self.key(cfg))
             state = self.status(draft, cfg, rec) if cfg else ''
             if kind != 'manual':
                 text = box.base[i] + (f' · {state}' if state else '')
             else:
-                text = f'手动输入 · {cfg[self.coord]:.7g} {unit} · {state}' if state else box.base[i]
+                text = f'手动输入 · {cfg[self.coord]:.7g} {unit} · {state}' if state and not duplicate else box.base[i]
             box.setItemText(i, text)
             failure = self.failed.get((id(self.s.entry), self.key(cfg))) if cfg else None
-            if failure:
+            if failure and not duplicate:
                 box.setItemData(i, failure, Qt.ToolTipRole)
             self.options.append((cfg, rec, False))
         for key, rec in records.items():

@@ -102,7 +102,7 @@ def test_short_summary_and_chip_in_chain_section(win):
         e.template = 'TA-默认'
     side.refresh_recipe()
     assert side.tpl_chip.text() == '模板 TA-默认 · 2 个数据在用' and '改模板' in side.tpl_chip.toolTip()
-    assert 'UltraSpecFlow' in w.logo.toolTip()
+    assert 'UltraSpecFlow' in w.windowTitle()
 
 
 def test_residual_axis_matches_the_fit_axis(win):

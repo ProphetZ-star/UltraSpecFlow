@@ -15,7 +15,9 @@ def test_narrow_task_table(tmp_path):
     win.resize(1180,720)
     app.processEvents()
     page = win.pages['fig']
-    assert page.prev_card.isHidden()
+    from PySide6.QtCore import Qt
+    assert page.split.orientation() == Qt.Vertical
+    assert not page.prev_card.isHidden()
     assert page.table.horizontalScrollBar().maximum() == 0
     win.resize(1440,900)
     app.processEvents()

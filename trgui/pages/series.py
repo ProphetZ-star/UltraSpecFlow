@@ -82,7 +82,7 @@ class SeriesPage(Page):
         self.chart._headlay.setStretch(1, 0)
         self.chart._headlay.setStretch(2, 1)
         self.edit = self.chart.add_head(button('编辑元数据…', 'small', self.metadata))
-        self.plot = pg.PlotWidget()
+        self.plot = pg.PlotWidget(enableMenu=False)
         styled_plot(self.plot.getPlotItem())
         self.chart.add(external_plot(self.plot))
         self.note = label('', 'quiet', wrap=True)

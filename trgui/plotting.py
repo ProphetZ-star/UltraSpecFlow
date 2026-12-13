@@ -194,6 +194,18 @@ def spectral_title(unit):
     return f'{spectral_name(unit)} ({unit})'
 
 
+def style_colorbar(bar):
+    for side in ('left', 'top', 'bottom'):
+        bar.hideAxis(side)
+    axis = bar.getAxis('right')
+    axis.setTickPen(pg.mkPen('#9aa3af'))
+    axis.setPen(pg.mkPen(None))
+    axis.setWidth(None)
+    axis.setStyle(tickFont=QFont(style.FONT, 8), autoExpandTextSpace=True, tickTextOffset=5)
+    axis.enableAutoSIPrefix(False)
+    _single_frame(bar.vb)
+
+
 def _single_frame(view):
     # ViewBox.setBorder paints both the view and its foreground rect. Use just
     # the foreground so the image cannot cover the frame.
@@ -387,7 +399,7 @@ class MapView(QWidget):
         self.glw.ci.setContentsMargins(4, 4, 4, 4)
         lay.addWidget(self.glw)
         self.axis = TimeAxisItem('left', self.scale)
-        self.plot = styled_plot(self.glw.addPlot(row=0, col=0, axisItems={'left': self.axis}), pad_right=False)
+        self.plot = styled_plot(self.glw.addPlot(enableMenu=False, row=0, col=0, axisItems={'left': self.axis}), pad_right=False)
         self.plot.setMouseEnabled(x=True, y=True)
         # Left drag draws a zoom box, middle drag pans; limits (set_data) keep the view on the data.
         box_and_pan(self.plot.vb)
@@ -456,18 +468,7 @@ class MapView(QWidget):
             self.bar = pg.ColorBarItem(values=lv, colorMap=cmap, interactive=False, width=12)
             self.bar.ctrlMenu.setParent(self.glw, Qt.Popup)
             self.bar.setImageItem(self.image, insert_in=self.plot)
-            # Put the outline on the gradient's own rectangle instead of four
-            # independently rounded AxisItems outside it.
-            for side in ('left', 'top', 'bottom'):
-                self.bar.hideAxis(side)
-            axis = self.bar.getAxis('right')
-            axis.setTickPen(pg.mkPen('#9aa3af'))
-            axis.setPen(pg.mkPen(None))
-            axis.setStyle(tickFont=QFont(style.FONT, 8))
-            # No rotated title (the card title names the signal), so no hidden SI factor either:
-            # the ticks read in data units.
-            axis.enableAutoSIPrefix(False)
-            _single_frame(self.bar.vb)
+            style_colorbar(self.bar)
         else:
             self.bar.setColorMap(cmap); self.bar.setLevels(lv)
         self.image.setLevels(lv)
@@ -577,7 +578,7 @@ class CurvePlot(pg.PlotWidget):
     def __init__(self, time_axis=True, x_title='', y_title=''):
         self.scale = TimeScale('linear')
         axis = {'bottom': TimeAxisItem('bottom', self.scale)} if time_axis else {}
-        super().__init__(axisItems=axis)
+        super().__init__(axisItems=axis, enableMenu=False)
         self.time_axis = time_axis
         self.split = split_marker(self, 90) if time_axis else None
         styled_plot(self.getPlotItem(), x_title, y_title)

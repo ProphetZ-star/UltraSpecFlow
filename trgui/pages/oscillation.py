@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QComboBox, QStackedWidget, QVBoxLayout, QSplitter
 
 from trcore.oscillation import NATIVE, analyze, artifact_warning, factor, sampling, segments
 from .. import style
-from ..plotting import CurvePlot, styled_plot, spectral_title, sequential_map, _number
+from ..plotting import style_colorbar, CurvePlot, styled_plot, spectral_title, sequential_map, _number
 from ..widgets import (Card, NumberEdit, Segmented, button, checkbox, field,
                        hbox, hr, label, parse_float, sec)
 from .base import Page
@@ -50,14 +50,15 @@ class OscillationPage(Page):
         self.stack.addWidget(self.line)
         gl = pg.GraphicsLayoutWidget()
         self.stack.addWidget(gl)
-        self.graph = styled_plot(gl.addPlot(), pad_right=False)
+        self.graph = styled_plot(gl.addPlot(enableMenu=False), pad_right=False)
         self.graph.export_rows = self.matrix_rows
         self.mesh = pg.PColorMeshItem(colorMap=sequential_map())
         self.graph.addItem(self.mesh)
         self.bar = pg.ColorBarItem(values=(0, 1), colorMap=sequential_map(), interactive=False, width=12)
         self.bar.ctrlMenu.setParent(gl, Qt.Popup)
         self.bar.setImageItem(self.mesh, insert_in=self.graph)
-        self.bar.getAxis('right').enableAutoSIPrefix(False)
+        style_colorbar(self.bar)
+        self.graph.reset_view = self.restore_matrix
         self.graph.scene().sigMouseClicked.connect(self.pick)
         self.line.scene().sigMouseClicked.connect(self.pick)
         self.readout = label('', 'quiet', wrap=True)
@@ -110,7 +111,7 @@ class OscillationPage(Page):
         p.end()
         self.go = button('运行振荡分析', 'primary', self.run)
         self.cancel = button('取消', '', self.stop)
-        self.cancel.setEnabled(False)
+        self.cancel.hide()
         p.add_foot(hbox(self.go, self.cancel))
         self.source.currentIndexChanged.connect(self.select)
         self.channel.currentIndexChanged.connect(self.change_channel)
@@ -124,6 +125,11 @@ class OscillationPage(Page):
         self.s.currentChanged.connect(self.stop)
         for plot in (self.line.getPlotItem(), self.trace.getPlotItem(), self.graph):
             plot.export_valid = self.valid
+
+    def restore_matrix(self):
+        if self.mesh.isVisible() and self.result is not None:
+            self.graph.vb.setRange(xRange=edges(self.wl)[[0,-1]].tolist(),
+                                   yRange=edges(self.freq)[[0,-1]].tolist(), padding=0)
 
     def valid(self):
         return (self.entry is not None and self.entry is self.s.entry and self.data is not None
@@ -143,7 +149,7 @@ class OscillationPage(Page):
     def stop(self):
         if self.token:
             self.token.set()
-            self.cancel.setEnabled(False)
+            self.cancel.hide()
 
     def message(self, text=''):
         self.error.setText(text)
@@ -226,13 +232,13 @@ class OscillationPage(Page):
         token = self.token = Event()
         key, entry = self.key, self.entry
         self.go.setEnabled(False)
-        self.cancel.setEnabled(True)
+        self.cancel.show()
 
         def finish(result=None, error=None):
             if self.token is not token:
                 return
             self.token = None
-            self.cancel.setEnabled(False)
+            self.cancel.hide()
             if self.s.entry is not entry or self.key != key:
                 return
             self.go.setEnabled(True)
@@ -272,7 +278,16 @@ class OscillationPage(Page):
         stored = (self.entry.analysis or {}).get('oscillation', {})
         if stored.get('source') != self.key:
             stored = {}
-        self.channel.setCurrentIndex(max(0, self.channel.findData(stored.get('channel'))))
+        pos = self.channel.findData(stored.get('channel'))
+        if pos < 0 and self.channel.count():
+            cols = np.array([self.channel.itemData(i) for i in range(self.channel.count())])
+            cursor = self.s.cursor[0]
+            if cursor is not None and np.isfinite(cursor) and self.wl.min() <= cursor <= self.wl.max():
+                pos = int(np.argmin(abs(self.wl[cols]-cursor)))
+            else:
+                values = self.y[:, cols]
+                pos = int(np.argmax(np.nanmean(np.where(np.isfinite(values), values**2, np.nan), axis=0)))
+        self.channel.setCurrentIndex(pos)
         self.index = self.channel.currentData() or 0
         self.time_label.setText(f'时间窗 ({self.ds.t_unit})')
         self.runs.addItem('选择等间距区段…')
@@ -497,7 +512,7 @@ class OscillationPage(Page):
             self.mesh.setData(xx, yy, shown, autoLevels=False)
             self.bar.setLevels((0, top))
             self.mesh.show()
-            self.graph.vb.autoRange()
+            self.graph.reset_view()
         if np.isfinite(values).any():
             self.read_frequency(int(np.nanargmax(values)))
         else:
