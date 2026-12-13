@@ -3,9 +3,9 @@
 超快光谱数据处理与分析平台
 Ultrafast Spectroscopy Data Processing and Analysis Platform
 
-原名 TR Studio。项目文件使用 .usf，兼容 .trsproj。界面「帮助 → 关于 UltraSpecFlow」显示当前版本。
+原名 TR Studio。项目文件使用 .usf，兼容 .trsproj。左上角 ≡ 菜单里的「关于 UltraSpecFlow」显示当前版本。
 
-当前版本 **1.0.4** · [更新记录](CHANGELOG.md)
+当前版本 **1.0.5** · [更新记录](CHANGELOG.md)
 
 ## 在新电脑上使用
 
