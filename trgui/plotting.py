@@ -220,6 +220,9 @@ def _number(v) -> str:
 def plot_rows(plot: pg.PlotItem) -> list[list]:
     """What the plot shows, as CSV rows. A view can supply plot.export_rows; otherwise every visible curve
     gives an x and a y column, in the data's own units (time axes are mapped back from the display scale)."""
+    valid = getattr(plot, 'export_valid', None)
+    if valid is not None and not valid():
+        return []
     plot.vb.updateAutoRange()
     custom = getattr(plot, 'export_rows', None)
     if custom is not None:

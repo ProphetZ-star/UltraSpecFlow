@@ -21,6 +21,7 @@ from ..widgets import (Card, Segmented, button, checkbox, field, fit_checkbox, f
 from .base import Page, Switch
 
 from .series import SeriesPage
+from .oscillation import OscillationPage
 
 
 class AnalysisPage(Page):
@@ -36,7 +37,7 @@ class AnalysisPage(Page):
         self.loading = False
         outer = QVBoxLayout(self.center); outer.setContentsMargins(4, 8, 4, 8); outer.setSpacing(8)
         content = QWidget(); lay = QVBoxLayout(content); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(8)
-        self.sub = Segmented([('global', '全局分析'), ('series', '系列汇总')], 'global')
+        self.sub = Segmented([('global', '全局分析'), ('series', '系列汇总'), ('oscillation', '振荡分析')], 'global')
         self.sub.changed.connect(lambda *_: self.refresh())
         lay.addWidget(hbox(self.sub, None))
         self.stack = QStackedWidget()
@@ -75,6 +76,8 @@ class AnalysisPage(Page):
         self.stack.addWidget(g)
         self.series = SeriesPage(session, window)
         self.stack.addWidget(self.series.center)
+        self.oscillation = OscillationPage(session, window)
+        self.stack.addWidget(self.oscillation.center)
         self.switch = Switch(content, self.empty())
         outer.addWidget(self.switch)
         self._build_panel()
@@ -82,6 +85,7 @@ class AnalysisPage(Page):
         self.panel = QStackedWidget()
         self.panel.addWidget(global_panel)
         self.panel.addWidget(self.series.panel)
+        self.panel.addWidget(self.oscillation.panel)
 
     def _build_panel(self):
         p = self.panel
@@ -210,12 +214,16 @@ class AnalysisPage(Page):
         has = self.s.entry is not None
         self.switch.show_content(has)
         self.panel.setEnabled(has)
-        series = self.sub.value() == 'series'
-        self.stack.setCurrentIndex(int(series))
-        self.panel.setCurrentIndex(int(series))
+        key = self.sub.value()
+        index = ['global', 'series', 'oscillation'].index(key)
+        self.stack.setCurrentIndex(index)
+        self.panel.setCurrentIndex(index)
         if not has:
             return
-        if series:
+        if key == 'oscillation':
+            self.oscillation.refresh()
+            return
+        if key == 'series':
             self.series.refresh()
             return
         e = self.s.entry

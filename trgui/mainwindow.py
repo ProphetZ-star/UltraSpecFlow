@@ -148,6 +148,8 @@ class MainWindow(QMainWindow):
             if editor is not None and fit.table.viewport().isAncestorOf(editor):
                 fit.table.setFocus(Qt.ShortcutFocusReason)
             button = fit.go
+        elif self.current == 'ana' and page.sub.value() == 'oscillation':
+            button = page.oscillation.go
         elif self.current == 'ana' and page.sub.value() == 'global':
             button = page.go
         else:

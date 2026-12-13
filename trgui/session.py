@@ -832,6 +832,28 @@ class Session(QObject):
         self.remember(entry,'fit',old)
         self.dirty = True
 
+    def residual_sources(self, entry):
+        # The source identifier includes the recipe, auxiliary files and frozen fit inputs.
+        sources = []
+        data_key = self.data_key(entry)
+        global_rec = (entry.analysis or {}).get('global')
+        if global_rec and global_rec.get('data_key') == data_key:
+            cfg = global_rec['settings']
+            cached = self.globals.get(id(entry))
+            result = cached[1] if cached and cached[0] == cfg and cached[2][0] == data_key else None
+            sources.append(('全局拟合残差', 'global', cfg, self.data_key(entry, cfg), result))
+        for rec in reversed(self.history(entry, 'fit')):
+            cfg = rec['settings']
+            key = self.data_key(entry, cfg)
+            if (rec.get('data_key') != data_key or rec.get('input_key', key) != key
+                    or not cfg.get('wl_unit') or ('irf_file' in cfg and not rec.get('input_key'))):
+                continue
+            cached = self.fits.get(id(entry))
+            result = cached[1] if cached and cached[2] and cached[2][1] == key else None
+            name = f"单曲线 · {cfg['center']:g} ± {cfg['half_width']:g} {cfg['wl_unit']}"
+            sources.append((name, 'fit', cfg, key, result))
+        return sources
+
     def record_global(self, entry: Entry, settings: dict, result, key):
         self.globals[id(entry)] = (settings, result, key)
         entry.analysis = dict(entry.analysis or {})
