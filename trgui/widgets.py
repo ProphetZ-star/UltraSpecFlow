@@ -361,6 +361,7 @@ class Panel(QFrame):
 class Chip(QFrame):
     toggled = Signal(float)
     removed = Signal(float)
+    edited = Signal(float)
 
     def __init__(self, value: float, text: str, color: str, hidden: bool):
         super().__init__()
@@ -376,16 +377,30 @@ class Chip(QFrame):
             w.setCursor(Qt.PointingHandCursor)
             w.setToolTip('点击隐藏 / 显示这条曲线')
             w.mousePressEvent = lambda _e: self.toggled.emit(self.value)
+        pen = QToolButton(); pen.setText('✎'); pen.setToolTip('修改数值'); pen.setCursor(Qt.PointingHandCursor)
         x = QToolButton(); x.setText('×'); x.setToolTip('移除'); x.setCursor(Qt.PointingHandCursor)
-        x.setStyleSheet(f'QToolButton {{ border: 0; color: {style.TEXT_3}; padding: 0 3px; }}')
+        pen.setObjectName('pinEdit'); x.setObjectName('pinRemove')
+        for b in (pen, x):
+            b.setStyleSheet(f'QToolButton {{ border: 0; color: {style.TEXT_3}; padding: 0 3px; }}'
+                            f'QToolButton:hover {{ color: {style.ACCENT}; }}')
+        pen.clicked.connect(lambda: self.edited.emit(self.value))
         x.clicked.connect(lambda: self.removed.emit(self.value))
-        lay.addWidget(dot); lay.addWidget(txt); lay.addWidget(x)
+        lay.addWidget(dot); lay.addWidget(txt); lay.addWidget(pen); lay.addWidget(x)
+
+    def contextMenuEvent(self, event):
+        from PySide6.QtWidgets import QMenu
+        menu = QMenu(self)
+        menu.addAction('修改数值…', lambda: self.edited.emit(self.value))
+        menu.addAction('隐藏 / 显示', lambda: self.toggled.emit(self.value))
+        menu.addAction('移除', lambda: self.removed.emit(self.value))
+        menu.exec(event.globalPos())
 
 
 class PinLegend(QScrollArea):
     """A compact, scrollable in-plot key. Each chip operates on the original pin index."""
     toggled = Signal(float)
     removed = Signal(float)
+    edited = Signal(float)
 
     def __init__(self, plot):
         super().__init__(plot.viewport())
@@ -422,7 +437,7 @@ class PinLegend(QScrollArea):
         for i, (pin, v, available) in enumerate(pins):
             text = f'{fmt(v, 5)} {unit}' if v is not None else f'{fmt(pin["value"])} {pin["unit"]}'
             c = Chip(i, text if available else text + '（超范围）', colors[i % len(colors)], pin['hidden'] or not available)
-            c.toggled.connect(self.toggled); c.removed.connect(self.removed)
+            c.toggled.connect(self.toggled); c.removed.connect(self.removed); c.edited.connect(self.edited)
             self.lay.addWidget(c)
         # Qt normally queues showing new children of an already visible layout.
         # Hidden rows contribute zero size until then, even if the plot never resizes.

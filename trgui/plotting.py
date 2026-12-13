@@ -262,11 +262,37 @@ def write_rows(path, rows):
         csv.writer(f).writerows(rows)
 
 
-def styled_plot(plot: pg.PlotItem, x_title='', y_title=''):
+def align_left_axes(*plots):
+    """Stacked plots (a fit over its residuals) share one left-axis width, that of the widest tick labels,
+    so their frames and the time marks line up. Each axis still measures its own labels, so the width
+    follows the data and shrinks again for narrower numbers."""
+    axes = [(p.getPlotItem() if hasattr(p, 'getPlotItem') else p).getAxis('left') for p in plots]
+    own = {id(a): a.textWidth for a in axes}
+
+    def measured(a):
+        def update(x):
+            o = own[id(a)]
+            if x > o or x < o - 10:              # pyqtgraph's own hysteresis (autoReduceTextSpace)
+                own[id(a)] = x
+            width = max(own.values())
+            for b in axes:
+                if b.textWidth != width:
+                    b.textWidth = width
+                    b._updateWidth()
+            a._updateWidth()
+        return update
+    for a in axes:
+        a._updateMaxTextSize = measured(a)
+    return axes
+
+
+def styled_plot(plot: pg.PlotItem, x_title='', y_title='', pad_right=True):
     plot.showGrid(x=False, y=False)
     _single_frame(plot.vb)
     left, top, right, bottom = plot.layout.getContentsMargins()
-    plot.layout.setContentsMargins(left, max(top, 7), right, bottom)   # the top tick label must not be cut
+    # The top tick label must not be cut; the frame keeps 10 px off the card edge on the right
+    # (a colour bar sits there on maps, so they keep their own spacing).
+    plot.layout.setContentsMargins(left, max(top, 7), max(right, 10) if pad_right else right, max(bottom, 4))
     font = QFont(style.FONT, 8)
     for side in ('left', 'bottom'):
         ax = plot.getAxis(side)
@@ -345,7 +371,7 @@ class MapView(QWidget):
         self.glw.ci.setContentsMargins(4, 4, 4, 4)
         lay.addWidget(self.glw)
         self.axis = TimeAxisItem('left', self.scale)
-        self.plot = styled_plot(self.glw.addPlot(row=0, col=0, axisItems={'left': self.axis}))
+        self.plot = styled_plot(self.glw.addPlot(row=0, col=0, axisItems={'left': self.axis}), pad_right=False)
         self.plot.setMouseEnabled(x=True, y=True)
         # Left drag draws a zoom box, middle drag pans; limits (set_data) keep the view on the data.
         box_and_pan(self.plot.vb)

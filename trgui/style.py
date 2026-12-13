@@ -35,11 +35,17 @@ QMainWindow, #canvas {{ background: {CANVAS}; }}
 #sidebarMark {{ background: {ACCENT}; border-radius: 1px; }}
 #sidebarTitle {{ font-size: 10pt; font-weight: 700; color: #233b5b; }}
 #sidebarHint {{ color: #64748b; font-size: 8.5pt; padding: 1px 3px; }}
-#sidebarHeader QToolButton {{ color: {ACCENT_DARK}; padding: 3px 17px 3px 6px; font-size: 8.5pt; }}
+#sidebarHeader QToolButton {{ color: {ACCENT_DARK}; padding: 3px 8px; font-size: 8.5pt; }}
 #sidebarHeader QToolButton:hover {{ background: #dfe9f8; }}
 #sidebarHeader QToolButton:disabled {{ color: {TEXT_3}; }}
-#sidebarHeader QToolButton::menu-indicator {{ image: url({ICONS}/down.svg); width: 9px; height: 6px;
-                                            subcontrol-position: right center; right: 4px; }}
+#sidebarHeader QToolButton::menu-indicator {{ image: none; width: 0; }}
+QTreeWidget#dataTree {{ show-decoration-selected: 1; }}
+QTreeWidget#dataTree::item {{ border-radius: 0; }}
+QTreeWidget#dataTree::branch {{ background: transparent; border: 0; }}
+QTreeWidget#dataTree::item:hover, QTreeWidget#dataTree::branch:hover {{ background: #f3f5f8; }}
+QTreeWidget#dataTree::item:selected, QTreeWidget#dataTree::branch:selected {{ background: {ACCENT_TINT}; }}
+QTreeWidget#dataTree::branch:has-children:closed {{ image: url({ICONS}/right.svg); }}
+QTreeWidget#dataTree::branch:has-children:open {{ image: url({ICONS}/down-branch.svg); }}
 #rightpanel {{ border-left: 1px solid {LINE}; }}
 #panelfoot {{ border-top: 1px solid {LINE}; background: #ffffff; }}
 #card {{ background: #ffffff; border: 1px solid {LINE}; border-radius: 8px; }}
@@ -94,9 +100,11 @@ QTableWidget::item:selected {{ background: {ACCENT_TINT}; color: {TEXT}; }}
 QHeaderView::section {{ background: #f6f7f9; color: {TEXT_2}; font-weight: 600; font-size: 8.5pt; border: 0;
                         border-bottom: 1px solid {LINE}; padding: 4px 6px; }}
 QScrollArea {{ border: 0; background: transparent; }}
-QToolButton#paneSwitch {{ color: {TEXT_2}; background: #f5f7fa; border: 1px solid {LINE}; padding: 4px 8px; }}
-QToolButton#paneSwitch:checked {{ color: {ACCENT_DARK}; background: {ACCENT_TINT}; border-color: #ccdffb; }}
-QToolButton#paneSwitch:hover {{ border-color: {ACCENT}; }}
+QToolButton#iconButton {{ border: 1px solid transparent; border-radius: 6px; padding: 0; background: transparent; }}
+QToolButton#iconButton:hover {{ background: #eef1f5; }}
+QToolButton#iconButton:checked {{ background: {ACCENT_TINT}; border-color: #d3e1f6; }}
+QToolButton#iconButton:checked:hover {{ background: #dde8f8; }}
+QToolButton#iconButton::menu-indicator {{ image: none; width: 0; }}
 QScrollBar {{ background: transparent; border: 0; margin: 0; }}
 QScrollBar:vertical {{ width: 9px; }}
 QScrollBar:horizontal {{ height: 9px; }}

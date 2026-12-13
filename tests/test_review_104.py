@@ -45,13 +45,14 @@ def win(tmp_path):
     app.processEvents()
 
 
-def test_top_bar_chips_keep_their_height(win):
+def test_template_chip_keeps_its_height(win):
     app, w, wait = win
     w.show_page('pre'); wait()
-    assert w.tpl_chip.isVisible()
-    for chip in (w.tpl_chip, w.badge):
-        assert chip.sizePolicy().verticalPolicy().name == 'Fixed'
-    assert w.tpl_chip.height() <= 30 < w.tpl_chip.parentWidget().height()
+    chip = w.sidebar.tpl_chip                       # moved from the top bar to the chain section (1.0.5)
+    assert chip.isVisible()
+    for c in (chip, w.sidebar.badge):
+        assert c.sizePolicy().verticalPolicy().name == 'Fixed'
+    assert chip.height() <= 30
 
 
 def test_peak_fixed_column_has_one_box_per_row(win):

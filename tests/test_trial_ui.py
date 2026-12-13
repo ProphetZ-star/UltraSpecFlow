@@ -101,7 +101,7 @@ def test_pin_legend_actions(ui):
     assert w.s.pins_wl[0][1] and not e.map.pin_lines
     chip = e.kin_pins.lay.itemAt(1).widget()
     assert isinstance(chip, Chip)
-    chip.findChild(QToolButton).click()
+    chip.findChild(QToolButton, 'pinRemove').click()
     app.processEvents()
     assert not w.s.pins_wl
     for i in range(9):

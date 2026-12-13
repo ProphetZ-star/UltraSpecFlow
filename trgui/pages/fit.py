@@ -17,7 +17,7 @@ from trcore.slices import kinetics
 from .. import style
 from ..widgets import NumberEdit, SourcePicker, mark_input, source_title
 from ..log_text import log_text
-from ..plotting import CurvePlot, spectral_title
+from ..plotting import CurvePlot, align_left_axes, spectral_title
 from ..widgets import (Card, Segmented, button, checkbox, field, fit_checkbox, fmt, hbox, hr, label, parse_float, sec)
 from .base import Page, Switch
 from .peaks import PeakPage
@@ -55,6 +55,7 @@ class FitPage(Page):
         self.resid.setMinimumHeight(98)
         self.resid.setMaximumHeight(150)
         self.resid.setXLink(self.curve)
+        align_left_axes(self.curve, self.resid)
         self.curve.getPlotItem().getAxis('bottom').setStyle(showValues=False)  # the residual plot carries the time ticks
         self.curve_card.add(self.curve, 3)
         self.curve_card.add(self.resid, 1)

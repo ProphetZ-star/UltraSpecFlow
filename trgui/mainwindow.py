@@ -3,9 +3,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import (QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
+from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtGui import QAction, QIcon, QKeySequence
+from PySide6.QtWidgets import (QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox,
                                QProgressBar, QPushButton, QSizePolicy, QSplitter, QToolButton, QStackedWidget, QVBoxLayout, QWidget)
 
 from trcore import __version__
@@ -80,18 +80,21 @@ class MainWindow(QMainWindow):
     # ---- layout ---------------------------------------------------------------------------------------------
     def _topbar(self):
         bar = QFrame(); bar.setObjectName('topbar'); bar.setFixedHeight(46)
-        lay = QHBoxLayout(bar); lay.setContentsMargins(14, 0, 14, 0); lay.setSpacing(10)
-        symbol = QLabel()
-        symbol.setPixmap(self.windowIcon().pixmap(24, 24))
-        lay.addWidget(symbol)
-        name = QLabel('UltraSpecFlow'); name.setObjectName('title')
-        lay.addWidget(name)
-        self.project_label = ElidedLabel('quiet')
-        self.project_label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
-        self.project_label.setMaximumWidth(150)
-        self.project_label.setMinimumWidth(86)
-        lay.addWidget(self.project_label)
-        lay.addSpacing(16)
+        # One bar: menu, data-pane switch and logo on the left, page tabs, the data summary, then the
+        # parameter-pane switch on the right (each switch above its pane). The window title names the project.
+        lay = QHBoxLayout(bar); lay.setContentsMargins(8, 0, 10, 0); lay.setSpacing(4)
+        self.menu_btn = self._icon_button('menu', '菜单')
+        self.menu_btn.setPopupMode(QToolButton.InstantPopup)
+        self.app_menu = QMenu(self.menu_btn)
+        self.menu_btn.setMenu(self.app_menu)
+        lay.addWidget(self.menu_btn)
+        self.left_switch = self._icon_button('sidebar-left', '收起或展开数据栏')
+        lay.addWidget(self.left_switch)
+        self.logo = QLabel()
+        self.logo.setPixmap(self.windowIcon().pixmap(22, 22))
+        lay.addSpacing(4)
+        lay.addWidget(self.logo)
+        lay.addSpacing(18)
         tabs = QFrame(); tabs.setObjectName('tabs')
         tl = QHBoxLayout(tabs); tl.setContentsMargins(0, 0, 0, 0); tl.setSpacing(0)
         self.tab_group = QButtonGroup(self); self.tab_buttons = {}
@@ -102,19 +105,26 @@ class MainWindow(QMainWindow):
         lay.addWidget(tabs)
         self.ds_label = ElidedLabel('quiet')
         self.ds_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        lay.addSpacing(12)
         lay.addWidget(self.ds_label, 1)
-        self.tpl_chip = QLabel(); self.tpl_chip.setObjectName('chipTpl')
-        self.badge = QLabel(); self.badge.setObjectName('badge')
-        for chip in (self.tpl_chip, self.badge):
-            # Natural height, centred: a Preferred label would stretch to the full bar height.
-            chip.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
-            lay.addWidget(chip, 0, Qt.AlignVCenter)
-        self.pane_buttons = QWidget()
-        row = QHBoxLayout(self.pane_buttons)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(3)
-        lay.addWidget(self.pane_buttons)
+        lay.addSpacing(8)
+        self.right_switch = self._icon_button('sidebar-right', '收起或展开参数栏')
+        lay.addWidget(self.right_switch)
         return bar
+
+    @staticmethod
+    def _icon_button(name, tip):
+        b = QToolButton()
+        b.setObjectName('iconButton')
+        icon = QIcon(f'{style.ICONS}/{name}.svg')
+        if name.startswith('sidebar'):
+            icon.addFile(f'{style.ICONS}/{name}-on.svg', QSize(), QIcon.Normal, QIcon.On)
+        b.setIcon(icon)
+        b.setIconSize(QSize(18, 18))
+        b.setFixedSize(28, 28)
+        b.setToolTip(tip)
+        b.setCursor(Qt.PointingHandCursor)
+        return b
 
     def reset_columns(self):
         for action in self.pane_actions:
@@ -143,52 +153,55 @@ class MainWindow(QMainWindow):
             button.click()
 
     def _menus(self):
-        m = self.menuBar().addMenu('文件')
-        view = self.menuBar().addMenu('视图')
-        self.pane_actions = []
-        for title, pane in [('数据栏', self.sidebar), ('参数栏', self.panels)]:
-            action = view.addAction('显示' + title)
-            action.setCheckable(True)
-            action.setChecked(True)
-            action.toggled.connect(pane.setVisible)
-            toggle = QToolButton()
-            toggle.setObjectName('paneSwitch')
-            action.setIconText(title)
-            action.setToolTip('收起或展开' + title)
-            action.toggled.connect(lambda _: QTimer.singleShot(0, self.pages['fig'].layout_preview))
-            toggle.setDefaultAction(action)
-            toggle.setCursor(Qt.PointingHandCursor)
-            self.pane_buttons.layout().addWidget(toggle)
-            self.pane_actions.append(action)
-        self.pane_actions[0].toggled.connect(self.pages['pre'].sync_scope)
-        view.addAction('恢复默认栏宽', self.reset_columns)
-        run = QAction('执行当前页主要操作', self)
-        run.setShortcuts([QKeySequence('Ctrl+Return'), QKeySequence('Ctrl+Enter')])
-        run.triggered.connect(self.run_current)
-        self.addAction(run)
-        for text, key, slot in [('新建项目', QKeySequence.New, self.new_project), ('打开项目…', QKeySequence.Open, self.open_project),
-                                ('保存', QKeySequence.Save, self.save_project), ('另存为…', QKeySequence.SaveAs, self.save_as)]:
-            a = QAction(text, self); a.setShortcut(key); a.triggered.connect(slot); m.addAction(a)
-        m.addSeparator()
-        a = QAction('导入数据文件…', self); a.triggered.connect(lambda: (self.show_page('import'), self.pages['import'].pick_files()))
-        m.addAction(a)
-        m.addSeparator()
-        a = QAction('退出', self); a.triggered.connect(self.close); m.addAction(a)
+        # No native menu bar: everything is in the ≡ menu of the top bar. Every action is also added to the
+        # window, so its shortcut works while the menu is closed.
+        m = self.app_menu
 
-        edits = self.menuBar().addMenu('编辑')
-        undo = edits.addAction('撤销')
-        redo = edits.addAction('重做')
-        undo.setShortcut('Ctrl+Z')
-        redo.setShortcut('Ctrl+Y')
-        undo.triggered.connect(self.s.undo)
-        redo.triggered.connect(self.s.redo)
+        def act(text, slot, key=None, checkable=False):
+            a = QAction(text, self)
+            if key is not None:
+                a.setShortcut(key)
+            a.setCheckable(checkable)
+            a.triggered.connect(slot) if not checkable else None
+            self.addAction(a)
+            m.addAction(a)
+            return a
+        for text, key, slot in [('新建项目', QKeySequence.New, self.new_project),
+                                ('打开项目…', QKeySequence.Open, self.open_project),
+                                ('保存', QKeySequence.Save, self.save_project),
+                                ('另存为…', QKeySequence.SaveAs, self.save_as)]:
+            act(text, slot, key)
+        act('导入数据文件…', lambda: (self.show_page('import'), self.pages['import'].pick_files()))
+        m.addSeparator()
+        undo = act('撤销', self.s.undo, QKeySequence('Ctrl+Z'))
+        redo = act('重做', self.s.redo, QKeySequence('Ctrl+Y'))
         def update_history():
             undo.setEnabled(bool(self.s._undo))
             redo.setEnabled(bool(self.s._redo))
         self.s.historyChanged.connect(update_history)
         update_history()
-        help_menu = self.menuBar().addMenu('帮助')
-        help_menu.addAction('关于 UltraSpecFlow', self.show_about)
+        m.addSeparator()
+        self.pane_actions = []
+        for title, pane, switch in [('数据栏', self.sidebar, self.left_switch), ('参数栏', self.panels, self.right_switch)]:
+            action = act('显示' + title, None, checkable=True)
+            action.setChecked(True)
+            action.toggled.connect(pane.setVisible)
+            action.toggled.connect(lambda _: QTimer.singleShot(0, self.pages['fig'].layout_preview))
+            # The switch mirrors the action: checked = pane shown.
+            switch.setCheckable(True)
+            switch.setChecked(True)
+            switch.toggled.connect(action.setChecked)
+            action.toggled.connect(switch.setChecked)
+            self.pane_actions.append(action)
+        self.pane_actions[0].toggled.connect(self.pages['pre'].sync_scope)
+        act('恢复默认栏宽', self.reset_columns)
+        m.addSeparator()
+        act('关于 UltraSpecFlow', self.show_about)
+        act('退出', self.close)
+        run = QAction('执行当前页主要操作', self)
+        run.setShortcuts([QKeySequence('Ctrl+Return'), QKeySequence('Ctrl+Enter')])
+        run.triggered.connect(self.run_current)
+        self.addAction(run)
 
     def about_dialog(self):
         box = QMessageBox(self)
@@ -256,21 +269,19 @@ class MainWindow(QMainWindow):
             b.setEnabled(has or not self.pages[key].needs_data)
         e = self.s.entry
         if e is None:
-            self.ds_label.setText(''); self.tpl_chip.hide(); self.badge.hide()
+            self.ds_label.setText('')
         else:
+            # Short: name, grid size and rounds when more than one; the full summary is in the tooltip.
+            name = self.s.name_of(e)
             try:
-                self.ds_label.setText(f'{self.s.name_of(e)} · {dataset_summary(self.s.processed())}')
+                ds = self.s.processed()
+                rounds = f' · {ds.n_rounds} 轮' if ds.n_rounds > 1 else ''
+                self.ds_label.setText(f'{name} · {len(ds.t)}×{len(ds.wl)}{rounds}')
+                self.ds_label.setToolTip(f'{name} · {dataset_summary(ds)}\n{e.source}')
             except Exception as exc:
-                self.ds_label.setText(f'{self.s.name_of(e)} · 处理出错：{exc}')
-            if e.template:
-                self.tpl_chip.setText(f'模板 {e.template} · {self.s.template_users(e.template)} 个数据在用')
-            else:
-                self.tpl_chip.setText('独立处理链')
-            self.tpl_chip.show()
-            n = self.s.override_count()
-            self.badge.setText(f'本数据 {n} 项覆盖'); self.badge.setVisible(n > 0)
+                self.ds_label.setText(f'{name} · 处理出错：{exc}')
         name = self.s.project.path.name if self.s.project.path else '未命名项目'
-        self.project_label.setText(name + (' *' if self.s.dirty else ''))
+        self.logo.setToolTip(f'UltraSpecFlow {__version__} — {name}{" *" if self.s.dirty else ""}')
         self.setWindowTitle(f'UltraSpecFlow — {name}{" *" if self.s.dirty else ""}')
 
     def show_message(self, text):

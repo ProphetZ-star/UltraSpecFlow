@@ -11,7 +11,7 @@ from trcore.slices import kinetics, normalize, spectrum
 
 from .. import style
 from ..plotting import spectral_name, spectral_title, CurvePlot, MapView
-from ..widgets import NumberEdit, preset_title, Card, PinLegend, Segmented, button, field, fmt, hbox, hr, label, parse_float, sec
+from ..widgets import NumberEdit, concise, preset_title, Card, PinLegend, Segmented, button, field, fmt, hbox, hr, label, parse_float, sec
 from .base import Page, Switch
 
 NORM = [('none', '无'), ('peak', '峰 |Z|'), ('point', '某点'), ('area', '∫|Z|')]
@@ -45,6 +45,7 @@ class ExplorePage(Page):
         self.kin_pins = PinLegend(self.kin)
         self.kin_pins.toggled.connect(lambda v: self.s.edit_pin('wl', v))
         self.kin_pins.removed.connect(lambda v: self.s.edit_pin('wl', v, remove=True))
+        self.kin_pins.edited.connect(lambda v: self.ask_pin('wl', int(v)))
         self.spec_card = Card('光谱')
         self.spec_card.add_head(button('去峰拟合', 'small', self.to_peaks))
         self.spec_btn = self.spec_card.add_head(button('加入出图', 'small', self.add_spectra))
@@ -52,6 +53,7 @@ class ExplorePage(Page):
         self.spec_pins = PinLegend(self.spec)
         self.spec_pins.toggled.connect(lambda v: self.s.edit_pin('t', v))
         self.spec_pins.removed.connect(lambda v: self.s.edit_pin('t', v, remove=True))
+        self.spec_pins.edited.connect(lambda v: self.ask_pin('t', int(v)))
         self.set_legends(self.legend_settings.value('legends', True, type=bool))
         lower.addWidget(self.kin_card); lower.addWidget(self.spec_card)
         content.addWidget(lower)
@@ -98,7 +100,7 @@ class ExplorePage(Page):
         p.add(hbox(self.cur_v_title, None, self.cur_v))
         self.pin_axis = button('钉住此波长', '', lambda: self.pin('wl'))
         p.add(hbox(self.pin_axis, button('钉住此延时', '', lambda: self.pin('t'))))
-        p.add(label('二维图：单击移动光标，左键拖动框选放大，中键拖动平移，双击还原。点图例隐藏或显示，× 移除。图例可滚动。', 'quiet', wrap=True))
+        p.add(label('二维图：单击移动光标，左键拖动框选放大，中键拖动平移，双击还原。点图例隐藏或显示，✎ 修改数值（或右键图例），× 移除。图例可滚动。', 'quiet', wrap=True))
         p.add(hr())
         p.add(sec('切片'))
         self.dwl = NumberEdit('2'); self.dt = NumberEdit('5')
@@ -308,6 +310,34 @@ class ExplorePage(Page):
                 if valid and abs(pos-value) < 1e-9:
                     menu.addAction('移除 ' + title,
                                    lambda checked=False, a=key, n=i: self.s.edit_pin(a, n, remove=True))
+
+    def ask_pin(self, axis, index):
+        from PySide6.QtWidgets import QInputDialog, QMessageBox
+        pin, value, _ = self.s.pin_rows(axis)[index]
+        name, unit = (self.axis_name, self.ds.wl_unit) if axis == 'wl' else ('延时', self.ds.t_unit)
+        text, ok = QInputDialog.getText(self.center, '修改钉点', f'新的{name}（{unit}）：',
+                                        text='' if value is None else concise(value))
+        if ok:
+            problem = self.move_pin(axis, index, text)
+            if problem:
+                QMessageBox.warning(self.center, '钉点未修改', problem)
+
+    def move_pin(self, axis, index, text):
+        """Move pin `index` to the typed value, snapped to the nearest sample like a click on the map.
+        Returns a message (and changes nothing) when the value cannot be used."""
+        grid, unit = (self.view.wl, self.ds.wl_unit) if axis == 'wl' else (self.view.t, self.ds.t_unit)
+        try:
+            value = parse_float(text)
+        except ValueError:
+            return f'“{text}”不是数值，钉点保持原值。'
+        if not grid.min() - 1e-9 <= value <= grid.max() + 1e-9:
+            return f'{concise(value)} {unit} 超出数据范围（{concise(grid.min())}…{concise(grid.max())} {unit}），钉点保持原值。'
+        value = float(grid[nearest(grid, value)])
+        for i, (_, other, valid) in enumerate(self.s.pin_rows(axis)):
+            if i != index and other is not None and abs(other - value) <= 1e-9 * max(1., abs(value)):
+                return f'最近的采样点 {concise(value)} {unit} 已有钉点，钉点保持原值。'
+        self.s.move_pin(axis, index, value)
+        return None
 
     def pin(self, axis):
         wl, t = self.s.cursor

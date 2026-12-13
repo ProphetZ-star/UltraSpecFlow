@@ -619,6 +619,15 @@ class Session(QObject):
             self.dirty = True
             self.pinsChanged.emit()
 
+    def move_pin(self, axis, index, value):
+        """Give an existing pin a new value in the current units; it keeps its place (and so its colour)
+        and is shown again. The caller snaps the value to the grid and checks range and duplicates."""
+        ds = self.processed()
+        p = self.entry.pins[axis][int(index)]
+        p.update(value=float(value), unit=ds.wl_unit if axis == 'wl' else ds.t_unit, hidden=False)
+        self.dirty = True
+        self.pinsChanged.emit()
+
     def edit_pin(self, axis, index, remove=False):
         pins = self.entry.pins[axis]
         if remove:

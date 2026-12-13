@@ -43,7 +43,8 @@ def workspace(tmp_path):
 
 def test_panes_and_pending(workspace):
     w, flush = workspace
-    assert w.project_label.geometry().right() < w.tab_buttons['import'].parent().x()
+    assert w.logo.geometry().right() < w.tab_buttons['import'].parent().x()
+    assert w.left_switch.x() < w.logo.x() and w.right_switch.x() > w.ds_label.x()
     w.show_page('fig')
     flush()
     fig = w.pages['fig']

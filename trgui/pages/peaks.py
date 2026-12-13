@@ -3,7 +3,7 @@ from PySide6.QtCore import Qt, QSignalBlocker
 from PySide6.QtWidgets import (QCheckBox, QLabel, QComboBox, QFileDialog, QHeaderView, QLineEdit, QSpinBox, QSplitter,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 from ..widgets import Card, button, checkbox, label, sec, field, fmt, hbox, hr, parse_float
-from ..plotting import spectral_title, CurvePlot
+from ..plotting import spectral_title, CurvePlot, align_left_axes
 from .. import style
 from ..widgets import NumberEdit, SourcePicker, mark_input, source_title
 from .base import Page
@@ -24,6 +24,7 @@ class PeakPage(Page):
         self.add = self.card.add_head(button('加入出图', 'small', self.add_figure, tip='光谱峰拟合'))
         self.curve, self.resid = CurvePlot(False), CurvePlot(False)
         self.resid.setXLink(self.curve)
+        align_left_axes(self.curve, self.resid)
         self.resid.setMinimumHeight(98)
         self.resid.setMaximumHeight(145)
         self.curve.getPlotItem().getAxis('bottom').setStyle(showValues=False)

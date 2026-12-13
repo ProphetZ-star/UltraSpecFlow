@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont
-from PySide6.QtWidgets import (QFrame, QMenu, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QSplitter,
+from PySide6.QtWidgets import (QFrame, QLabel, QMenu, QSizePolicy, QStyleFactory, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QSplitter,
                                QWidget, QHBoxLayout, QMessageBox)
 
 from trcore.steps import STAGES, STAGE_TITLES, STEPS, STEP_ORDER
@@ -112,7 +112,16 @@ class Sidebar(QFrame):
         data_body = _section(split, '数据')
         self.empty_data = label('请在“导入”页添加数据', 'sidebarHint', wrap=True)
         data_body.addWidget(self.empty_data)
-        self.data = QTreeWidget(); self.data.setHeaderHidden(True); self.data.setIndentation(10)
+        self.data = QTreeWidget(); self.data.setObjectName('dataTree')
+        self.data.setHeaderHidden(True); self.data.setIndentation(10)
+        # The Windows 11 style paints the indent of a hovered or selected row as a separate block with a blue
+        # marker (it looks like a checkbox); Fusion follows the stylesheet: one band per row.
+        self._tree_style = QStyleFactory.create('Fusion')
+        self.data.setStyle(self._tree_style)
+        self.data.setExpandsOnDoubleClick(False)      # a single click on a group title folds it
+        self._collapsed, self._rebuilding = set(), False   # folded group titles survive a rebuild
+        self.data.itemCollapsed.connect(lambda item: self._rebuilding or self._collapsed.add(item.text(0)))
+        self.data.itemExpanded.connect(lambda item: self._rebuilding or self._collapsed.discard(item.text(0)))
         self.data.itemClicked.connect(self._pick_data)
         self.data.setContextMenuPolicy(Qt.CustomContextMenu)
         self.data.customContextMenuRequested.connect(self._data_menu)
@@ -128,6 +137,16 @@ class Sidebar(QFrame):
         self.scope = Segmented([('template', '改模板'), ('one', '仅此数据')], 'template')
         self.scope.changed.connect(self.s.set_scope)
         chain_body.addWidget(self.scope)
+        # One line instead of an explanation: the template in use (or 独立处理链) and the overrides badge.
+        # The explanation is in their tooltips.
+        self.tpl_chip = QLabel(); self.tpl_chip.setObjectName('chipTpl')
+        self.badge = QLabel(); self.badge.setObjectName('badge')
+        chips = QHBoxLayout(); chips.setContentsMargins(0, 0, 0, 0); chips.setSpacing(6)
+        for chip in (self.tpl_chip, self.badge):
+            chip.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+            chips.addWidget(chip, 0, Qt.AlignVCenter)
+        chips.addStretch(1)
+        chain_body.addLayout(chips)
         self.scope_note = label('', 'sidebarHint', wrap=True)
         chain_body.addWidget(self.scope_note)
         self.tree = QTreeWidget(); self.tree.setObjectName('chainTree')
@@ -155,6 +174,7 @@ class Sidebar(QFrame):
         self.refresh_data(); self.refresh_recipe()
 
     def refresh_data(self):
+        self._rebuilding = True          # selecting the current file would otherwise unfold its group
         self.data.clear()
         for axis, title, items in group_entries(self.s.entries):
             g = QTreeWidgetItem([title])
@@ -172,13 +192,20 @@ class Sidebar(QFrame):
                 g.addChild(it)
                 if i == self.s.index:
                     self.data.setCurrentItem(it)
-        self.data.expandAll()
+        for k in range(self.data.topLevelItemCount()):
+            g = self.data.topLevelItem(k)
+            g.setExpanded(g.text(0) not in self._collapsed)
+        self._rebuilding = False
         self.empty_data.setVisible(not self.s.entries)
 
     def _pick_data(self, item):
         i = item.data(0, Qt.UserRole)
         if i is not None:
             self.s.set_current(int(i))
+        elif item.childCount():
+            fold = item.isExpanded()
+            (self._collapsed.add if fold else self._collapsed.discard)(item.text(0))
+            item.setExpanded(not fold)
 
     def _data_menu(self, pos):
         item = self.data.itemAt(pos)
@@ -232,17 +259,27 @@ class Sidebar(QFrame):
         self.add_btn.setEnabled(e is not None)
         follows = bool(e and e.template)
         self.scope.setVisible(follows)
+        self.scope_note.setVisible(e is None)
+        self.tpl_chip.setVisible(e is not None)
+        self.badge.hide()
         if e is None:
             self.scope_note.setText('选择数据后可编辑处理步骤')
             self._filling = False
             return
         if follows:
             n = self.s.template_users(e.template)
-            self.scope_note.setText(f'跟随模板 {e.template}（{n} 个数据在用）。改模板会影响它们全部；'
-                                    '“仅此数据”的改动存为这份数据的覆盖。' if self.s.scope == 'template' else
-                                    f'改动只对 {self.s.name_of(e)} 成立，存为覆盖，优先于模板 {e.template}。')
+            self.tpl_chip.setText(f'模板 {e.template} · {n} 个数据在用')
+            tip = (f'跟随模板 {e.template}（{n} 个数据在用）。\n「改模板」的改动影响这 {n} 份数据；'
+                   f'「仅此数据」的改动存为 {self.s.name_of(e)} 的覆盖，优先于模板。')
         else:
-            self.scope_note.setText('独立处理链：改动只影响这份数据。')
+            self.tpl_chip.setText('独立处理链')
+            tip = '独立处理链：改动只影响这份数据。'
+        self.tpl_chip.setToolTip(tip)
+        self.scope.setToolTip(tip)
+        overrides = self.s.override_count()
+        self.badge.setText(f'本数据 {overrides} 项覆盖')
+        self.badge.setToolTip('标“仅此数据”的步骤只对这份数据成立，优先于模板。')
+        self.badge.setVisible(overrides > 0)
         try:
             wl_unit = self.s.raw().wl_unit
         except Exception:

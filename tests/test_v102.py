@@ -84,7 +84,10 @@ def test_fit_pages_share_table_layout(win):
 
 def test_top_bar_elides_and_keeps_full_text(win):
     label = win.ds_label
-    assert label.text().startswith('MAPbI3_ex400nm') and label.toolTip() == label.text()
+    # Short text (name · grid), the full summary in the tooltip; shortened with … when space runs out.
+    assert label.text().endswith(' · 9×81') and label.text().startswith('MAPbI3_ex400nm')
+    assert label.toolTip().startswith(label.text().split(' · ')[0]) and '个延时' in label.toolTip()
+    label.resize(160, label.height())
     shown = super(type(label), label).text()
     assert shown.endswith('…') and label.fontMetrics().horizontalAdvance(shown) <= label.width()
 
