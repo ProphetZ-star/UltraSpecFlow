@@ -17,7 +17,7 @@ from trcore.model import Signal
 from .. import style
 from ..widgets import NumberEdit, NumberListEdit, PinLegend, external_plot
 from ..log_text import log_text
-from ..plotting import spectral_title, CurvePlot, MapView, styled_plot
+from ..plotting import align_left_axes, spectral_title, CurvePlot, MapView, styled_plot
 from ..widgets import (Card, Segmented, button, checkbox, field, fit_checkbox, fmt, hbox, hr, label, parse_float, parse_floats, sec)
 from .base import Page, Switch
 
@@ -38,7 +38,7 @@ class AnalysisPage(Page):
         self.loading = False
         outer = QVBoxLayout(self.center); outer.setContentsMargins(4, 8, 4, 8); outer.setSpacing(8)
         content = QWidget(); lay = QVBoxLayout(content); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(8)
-        self.sub = Segmented([('global', '全局分析'), ('series', '系列汇总'), ('oscillation', '振荡分析')], 'global')
+        self.sub = Segmented([('global', '全局分析'), ('oscillation', '振荡分析'), ('series', '系列汇总')], 'global')
         self.sub.changed.connect(lambda *_: self.refresh())
         lay.addWidget(hbox(self.sub, None))
         self.stack = QStackedWidget()
@@ -47,7 +47,7 @@ class AnalysisPage(Page):
         # global analysis
         g = QSplitter(Qt.Vertical); g.setChildrenCollapsible(False); g.setHandleWidth(8)
         self.view_card = Card('')
-        self.view = Segmented([('spectra', '成分谱'), ('conc', '浓度'), ('resid', '残差'), ('svd', 'SVD')], 'svd')
+        self.view = Segmented([('spectra', '成分谱'), ('conc', '浓度'), ('resid', '残差'), ('svd', 'SVD')], 'spectra')
         self.view.changed.connect(self.draw)
         self.view_card.add_head(self.view)
         self.views = QStackedWidget()
@@ -57,24 +57,29 @@ class AnalysisPage(Page):
         svdw = QWidget()
         sl = QVBoxLayout(svdw)
         sl.setContentsMargins(0, 0, 0, 0)
-        self.svd_split = QSplitter(Qt.Horizontal)
-        vectors = QSplitter(Qt.Vertical)
-        for splitter in (self.svd_split, vectors):
+        # Two rows: singular values beside u, then v across the full width.
+        self.svd_split = QSplitter(Qt.Vertical)
+        top = QSplitter(Qt.Horizontal)
+        for splitter in (self.svd_split, top):
             splitter.setChildrenCollapsible(False)
             splitter.setHandleWidth(6)
         self.p_s = pg.PlotWidget(enableMenu=False); styled_plot(self.p_s.getPlotItem(), '分量', 'log₁₀ 奇异值')
         self.p_u = CurvePlot(time_axis=True, x_title='延时 (ps)', y_title='时间向量 u')
         self.p_v = CurvePlot(time_axis=False, y_title='光谱向量 v')
-        self.svd_split.addWidget(self.p_s)
-        self.svd_split.addWidget(vectors)
-        vectors.addWidget(self.p_u)
-        vectors.addWidget(self.p_v)
-        self.svd_split.setSizes([360, 640])
-        vectors.setSizes([300, 300])
+        top.addWidget(self.p_s)
+        top.addWidget(self.p_u)
+        top.setSizes([380, 620])
+        self.svd_split.addWidget(top)
+        self.svd_split.addWidget(self.p_v)
+        self.svd_split.setSizes([320, 320])
+        align_left_axes(self.p_s, self.p_v)      # the two left frames line up
         sl.addWidget(self.svd_split, 1)
         self.svd_legend = PinLegend(self.p_u)
+        self.svd_legend.toggled.connect(self.toggle_component)
+        self.svd_hidden = set()
         sl.addWidget(self.svd_legend)
-        for w in (external_plot(self.p_spec), external_plot(self.p_conc), self.p_resid, svdw):
+        self.guide = self._guide()
+        for w in (external_plot(self.p_spec), external_plot(self.p_conc), self.p_resid, svdw, self.guide):
             self.views.addWidget(w)
         self.view_card.add(self.views)
         g.addWidget(self.view_card)
@@ -96,6 +101,32 @@ class AnalysisPage(Page):
         global_panel = self.panel
         self.panel = QStackedWidget()
         self.panel.addWidget(global_panel)
+
+    def _guide(self):
+        """What the result views show before the first run: what global analysis does, and the two next steps."""
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.addStretch(2)
+        text = label('用同一组共享寿命同时拟合全部波长，得到各寿命对应的成分谱（平行模型 → DAS，顺序模型 → EAS）。'
+                     '在右侧确认分量数 k 后即可运行；不确定 k 时，可先看 SVD 作参考。', 'quiet', wrap=True)
+        text.setAlignment(Qt.AlignCenter)
+        text.setFixedWidth(460)                   # a fixed width lets the wrapped text take its full height
+        lay.addWidget(text, 0, Qt.AlignHCenter)
+        self.guide_run = button('运行全局分析', 'primary', self.run)
+        self.guide_svd = button('查看 SVD 参考分量数', '', self.show_svd)
+        lay.addSpacing(10)
+        lay.addWidget(hbox(None, self.guide_run, self.guide_svd, None))
+        lay.addStretch(3)
+        return w
+
+    def show_svd(self):
+        self.view.setValue('svd')
+        self.draw()
+
+    def toggle_component(self, index):
+        self.svd_hidden ^= {int(index)}
+        if self.view.value() == 'svd' and self.s.entry is not None:
+            self.draw()
 
     def _attach(self, page):
         self.stack.addWidget(page.center)
@@ -124,7 +155,7 @@ class AnalysisPage(Page):
         p.add(self.multistart)
         self.taus = NumberListEdit(); self.taus.setPlaceholderText('空 = 自动；如 0.5, 20')
         p.add(field('初始寿命 (ps)', self.taus))
-        p.add(label('奇异值在噪声底之上的个数是 k 的起点；看 SVD 视图。啁啾修正在已有 t₀(λ) 上再拟合一个'
+        p.add(label('不确定 k 时可切到 SVD 视图参考：噪声底之上的奇异值个数可作为 k 的起点。啁啾修正在已有 t₀(λ) 上再拟合一个'
                     '低阶多项式，处理链里没做啁啾时才需要。', 'quiet', wrap=True))
         p.add(hr())
         p.add(sec('仪器响应与时间'))
@@ -261,7 +292,8 @@ class AnalysisPage(Page):
             self.apply_settings(draft[1] if draft and draft[0] is e else stored or self.seed(e))
             self.loading = False
             if switched:
-                self.view.setValue('spectra' if saved else 'svd')
+                self.view.setValue('spectra')
+                self.svd_hidden.clear()
         if saved and saved[2][0] == self.s.data_key(e):
             self.result, self.result_key = saved[1:]
         else:
@@ -293,16 +325,18 @@ class AnalysisPage(Page):
         which = self.view.value()
         self.views.setCurrentIndex(['spectra', 'conc', 'resid', 'svd'].index(which))
         r = self.result
-        self.tau_card.setVisible(r is not None or which != 'svd')
+        self.tau_card.setVisible(r is not None)     # no empty lifetime table before the first run
         self._fill_taus(r, ds)
         if which == 'svd':
             self._draw_svd(ds); return
         if r is None:
-            self.view_card.setTitle('还没有结果：在右侧设置后运行全局分析（先看 SVD 选 k）')
+            self.view_card.setTitle('全局分析 · 还没有结果')
             for p in (self.p_spec, self.p_conc):
                 p.reset()
                 p.legend_strip.sync_curves()
             self.p_resid.set_data(None)
+            self.views.setCurrentWidget(self.guide)
+            self.guide_run.setEnabled(not self.s.is_busy)
             return
         colors = style.PIN_COLORS
         labels = [self._tau_text(t, ds.t_unit) for t in r.taus]
@@ -334,7 +368,7 @@ class AnalysisPage(Page):
         k = self.k.value()
         if hasattr(self, 'cutoff'):
             self.cutoff.setValue(k + .5)
-        for i, curve in enumerate(self.p_v.listDataItems()):
+        for i, curve in enumerate(self.p_v.listDataItems()):     # hidden components stay in the list
             color = pg.mkColor(style.PIN_COLORS[i % len(style.PIN_COLORS)])
             if i >= k:
                 color.setAlpha(70)
@@ -353,13 +387,19 @@ class AnalysisPage(Page):
         self.cutoff = pg.InfiniteLine(pos=self.k.value()+.5, angle=90, pen=pg.mkPen(style.BAD, style=Qt.DashLine))
         self.p_s.addItem(self.cutoff)
         entries = []
-        for i in range(d['u'].shape[1]):
+        n = d['u'].shape[1]
+        self.svd_hidden &= set(range(n))
+        for i in range(n):
             c = style.PIN_COLORS[i % len(style.PIN_COLORS)]
             entries.append((f'分量 {i+1}', c))
-            self.p_u.line(d['t'], d['u'][:, i] * d['s'][i], c, 1.4)
-            self.p_v.line(d['wl'], d['v'][i], c, 1.4)
+            shown = i not in self.svd_hidden
+            # Hidden curves are kept (invisible) so the index stays the component number;
+            # the right-click CSV only takes visible curves.
+            for curve in (self.p_u.line(d['t'], d['u'][:, i] * d['s'][i], c, 1.4),
+                          self.p_v.line(d['wl'], d['v'][i], c, 1.4)):
+                curve.setVisible(shown)
         self.update_svd_emphasis()
-        self.svd_legend.set_entries(entries)
+        self.svd_legend.set_entries(entries, hidden=self.svd_hidden, tip='左键点击隐藏 / 显示分量')
         self.p_v.getPlotItem().getAxis('bottom').setLabel(spectral_title(ds.wl_unit))
         self.view_card.setTitle(f'SVD · 前 {d["u"].shape[1]} 个分量（u 已乘奇异值）· {d["rows"].sum()} 行 × {d["cols"].sum()} 列 · 覆盖 {d["coverage"]:.1%}')
 

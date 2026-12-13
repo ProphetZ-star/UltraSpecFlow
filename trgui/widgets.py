@@ -443,15 +443,16 @@ class Chip(QFrame):
     removed = Signal(float)
     edited = Signal(float)
 
-    def __init__(self, value: float, text: str, color: str, hidden: bool):
+    def __init__(self, value: float, text: str, color: str, hidden: bool, tip: str = '', menu: bool = True):
         super().__init__()
         self.value = value
+        self.menu = menu
         self.setObjectName('pinChip')
         self.setAttribute(Qt.WA_Hover)
         self.setStyleSheet(f'QFrame#pinChip {{ background: transparent; border: 0; border-radius: 4px; }}'
                            f'QFrame#pinChip:hover {{ background: {style.FIELD}; }}')
         self.setCursor(Qt.PointingHandCursor)
-        self.setToolTip('左键隐藏 / 显示；右键修改数值或移除')
+        self.setToolTip(tip or '左键隐藏 / 显示；右键修改数值或移除')
         lay = QHBoxLayout(self); lay.setContentsMargins(6, 1, 6, 1); lay.setSpacing(5)
         dot = QLabel('●'); dot.setStyleSheet(f'color: {color}; font-size: 9pt;')
         txt = QLabel(text)
@@ -467,6 +468,8 @@ class Chip(QFrame):
         event.accept()
 
     def contextMenuEvent(self, event):
+        if not self.menu:
+            event.ignore(); return
         from PySide6.QtWidgets import QMenu
         menu = QMenu(self)
         menu.addAction('修改数值…', lambda: self.edited.emit(self.value))
@@ -535,11 +538,16 @@ class PinLegend(QScrollArea):
             entries.append((curve.name(), color))
         self.set_entries(entries)
 
-    def set_entries(self, entries):
+    def set_entries(self, entries, hidden=None, tip=''):
+        """Plain keys, or, given the set of hidden indices, chips a left click toggles (toggled(index))."""
         clear_layout(self.lay)
-        for name, color in entries:
-            key = label('● ' + name)
-            key.setStyleSheet(f'color:{color}; padding: 2px 6px')
+        for i, (name, color) in enumerate(entries):
+            if hidden is None:
+                key = label('● ' + name)
+                key.setStyleSheet(f'color:{color}; padding: 2px 6px')
+            else:
+                key = Chip(i, name, color, i in hidden, tip=tip, menu=False)
+                key.toggled.connect(self.toggled)
             self.lay.addWidget(key, 0, self.lay.count(), Qt.AlignLeft)
             key.show()
         self.place()

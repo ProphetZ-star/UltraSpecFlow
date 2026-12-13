@@ -208,16 +208,32 @@ def test_svd_layout_and_emphasis(win):
     from PySide6.QtCore import Qt
     win.show_page('ana')
     a = win.pages['ana']
-    assert a.svd_split.orientation() == Qt.Horizontal
-    assert a.svd_split.widget(1).orientation() == Qt.Vertical
+    assert list(a.sub.buttons) == ['global', 'oscillation', 'series']
+    assert a.view.value() == 'spectra' and a.views.currentWidget() is a.guide    # no result: the guide
+    assert a.tau_card.isHidden()
+    a.guide_svd.click()
+    assert a.view.value() == 'svd'
+    assert a.svd_split.orientation() == Qt.Vertical
+    top = a.svd_split.widget(0)
+    assert top.orientation() == Qt.Horizontal and top.widget(0) is a.p_s and top.widget(1) is a.p_u
+    assert a.svd_split.widget(1) is a.p_v
     assert a.tau_card.isHidden()
     curves = a.p_v.listDataItems()
     assert a.svd_legend.lay.count() == len(curves)
+    a.svd_legend.lay.itemAt(1).widget().toggled.emit(1)        # click 分量 2: hidden in u and v
+    assert not a.p_u.listDataItems()[1].isVisible() and not a.p_v.listDataItems()[1].isVisible()
+    assert a.p_v.listDataItems()[0].isVisible()
+    a.svd_legend.lay.itemAt(1).widget().toggled.emit(1)
+    assert a.p_v.listDataItems()[1].isVisible()
+    curves = a.p_v.listDataItems()
     a.k.setValue(1)
     assert curves[0].opts['pen'].widthF() > curves[1].opts['pen'].widthF()
     a.k.setValue(2)
     a.run()
     win.wait()
+    a.view.setValue('spectra')
+    a.draw()
+    assert a.result and a.views.currentWidget() is not a.guide     # results replace the guide
     a.view.setValue('svd')
     a.draw()
     assert a.result and not a.tau_card.isHidden()
