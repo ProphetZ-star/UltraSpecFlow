@@ -219,3 +219,45 @@ def test_map_box_zoom_middle_pan_and_limits(window, tmp_path):
     assert rect.top() - 1e-6 <= q0 and q1 <= rect.bottom() + 1e-6
     m.restore_view()
     assert vb.viewRange()[0] == pytest.approx([rect.left(), rect.right()])
+
+
+@pytest.mark.parametrize('kind,unit,amp', [('TA', 'mOD', 0.002), ('TRPL', 'counts s⁻¹', 15000.0)])
+def test_colorbar_has_no_title_and_no_hidden_factor(kind, unit, amp):
+    """The card title names the signal; the colour bar shows plain ticks in data units."""
+    import numpy as np
+    from types import SimpleNamespace
+    from trcore.model import Signal
+    from trgui.plotting import MapView
+    app = make_app()
+    t = np.linspace(-1, 10, 30); wl = np.linspace(500, 700, 40)
+    z = amp * np.outer(np.exp(-np.clip(t, 0, None) / 3), np.sin(wl / 30))
+    if kind == 'TRPL':
+        z = np.abs(z)
+    view = MapView()
+    view.resize(600, 400)
+    view.set_data(SimpleNamespace(t=t, wl=wl, z=z, kind=kind, wl_unit='nm', t_unit='ps',
+                                  signal=Signal('ΔA' if kind == 'TA' else 'PL', unit)))
+    view.show(); app.processEvents()
+    axis = view.bar.getAxis('right')
+    assert not axis.autoSIPrefix and axis.autoSIPrefixScale == 1
+    assert not axis.label.isVisible() and not axis.labelText
+    lo, hi = view.bar.levels()
+    ticks = [float(s.replace('−', '-')) for level in axis.tickValues(lo, hi, 300)
+             for s in axis.tickStrings(level[1], axis.scale * axis.autoSIPrefixScale, level[0])]
+    assert max(abs(v) for v in ticks) > amp / 10
+    view.close()
+
+
+def test_source_picker_shows_only_values():
+    """Filled dot = pin, hollow dot = cursor; the text is the value, which pin it is goes in the tooltip."""
+    from PySide6.QtCore import Qt
+    from trgui.widgets import SourcePicker
+    make_app()
+    box = SourcePicker()
+    box.set_sources([(605.87, 0), (650.0, 1), (700.0, None)], 'nm')
+    assert [box.itemText(i) for i in range(box.count())] == ['605.87 nm', '650 nm', '700 nm', '手动输入']
+    assert box.itemData(0, Qt.ToolTipRole) == '探索页钉点 1' and box.itemData(2, Qt.ToolTipRole) == '探索页光标'
+    box.setItemText(0, '605.87 nm · 已拟合'); box.setItemData(0, '失败原因', Qt.ToolTipRole)
+    box.add_extra('其他已保存 · 720 nm')
+    box.clear_extra()
+    assert box.count() == 4 and box.itemText(0) == '605.87 nm' and box.itemData(0, Qt.ToolTipRole) == '探索页钉点 1'

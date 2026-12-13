@@ -92,6 +92,8 @@ def test_map_pins_follow_axes_and_visibility(ui):
 def test_pin_legend_actions(ui):
     from trgui.widgets import Chip
     from PySide6.QtWidgets import QToolButton
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
     app, w, e, _ = ui
     w.s.entry.pins.clear()
     w.s.pin('wl', 500)
@@ -101,7 +103,17 @@ def test_pin_legend_actions(ui):
     assert w.s.pins_wl[0][1] and not e.map.pin_lines
     chip = e.kin_pins.lay.itemAt(1).widget()
     assert isinstance(chip, Chip)
-    chip.findChild(QToolButton, 'pinRemove').click()
+    # No ✎ / × buttons; a right press does not toggle the curve (the menu edits or removes it).
+    assert not chip.findChildren(QToolButton)
+    QTest.mouseClick(chip, Qt.RightButton)
+    app.processEvents()
+    assert w.s.pins_wl[0][1]
+    chip = e.kin_pins.lay.itemAt(1).widget()
+    QTest.mouseClick(chip, Qt.LeftButton)
+    app.processEvents()
+    assert not w.s.pins_wl[0][1]
+    chip = e.kin_pins.lay.itemAt(1).widget()
+    chip.removed.emit(chip.value)
     app.processEvents()
     assert not w.s.pins_wl
     for i in range(9):

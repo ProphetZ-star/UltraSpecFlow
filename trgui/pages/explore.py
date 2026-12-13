@@ -103,7 +103,7 @@ class ExplorePage(Page):
         p.add(hbox(self.cur_v_title, None, self.cur_v))
         self.pin_axis = button('钉住此波长', '', lambda: self.pin('wl'))
         p.add(hbox(self.pin_axis, button('钉住此延时', '', lambda: self.pin('t'))))
-        p.add(label('二维图：单击移动光标，左键拖动框选放大，中键拖动平移，双击还原。点图例隐藏或显示，✎ 修改数值（或右键图例），× 移除。图例可滚动。', 'quiet', wrap=True))
+        p.add(label('二维图：单击移动光标，左键拖动框选放大，中键拖动平移，双击还原。左键点图例隐藏或显示，右键图例修改数值或移除。图例可滚动。', 'quiet', wrap=True))
         p.add(hr())
         p.add(sec('切片'))
         self.dwl = NumberEdit('2'); self.dt = NumberEdit('5')

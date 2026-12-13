@@ -295,7 +295,7 @@ class AnalysisPage(Page):
             view = SimpleNamespace(t=r.t, wl=r.wl, z=r.residual, kind='TA', wl_unit=ds.wl_unit, t_unit=ds.t_unit,
                                    signal=Signal('残差', ds.signal.unit))
             self.p_resid.set_data(view)
-            self.view_card.setTitle(f'均方根残差 {fmt(r.rms, 3)}（各列物理时间，未按啁啾对齐）')
+            self.view_card.setTitle(f'{view.signal.label} · 均方根残差 {fmt(r.rms, 3)}（各列物理时间，未按啁啾对齐）')
 
     def _draw_svd(self, ds):
         self.p_s.clear(); self.p_u.reset(); self.p_v.reset()

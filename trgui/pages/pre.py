@@ -302,11 +302,11 @@ class PrePage(Page):
 
     def _chirp_view(self):
         if self.view_after:
-            self.c_card.setTitle('处理后的二维图（按 t₀(λ) 对齐）')
+            self.c_card.setTitle(f'处理后的二维图 · {self.after.signal.label} · 已按 t₀(λ) 对齐')
             self.c_map.set_data(self.after.aligned())
             self.c_map.set_overlay()
             return
-        self.c_card.setTitle('处理前的二维图 · 白线为当前 t₀(λ)，圆点为估计点（× 为剔除的离群点）')
+        self.c_card.setTitle(f'处理前的二维图 · {self.before.signal.label} · 白线为当前 t₀(λ)，圆点为估计点（× 为剔除的离群点）')
         base = self.before.aligned()
         self.c_map.set_data(base)
         v = self.s.step_values('chirp')

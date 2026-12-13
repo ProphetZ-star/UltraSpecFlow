@@ -438,6 +438,9 @@ class MapView(QWidget):
             axis.setTickPen(pg.mkPen('#9aa3af'))
             axis.setPen(pg.mkPen(None))
             axis.setStyle(tickFont=QFont(style.FONT, 8))
+            # No rotated title (the card title names the signal), so no hidden SI factor either:
+            # the ticks read in data units.
+            axis.enableAutoSIPrefix(False)
             _single_frame(self.bar.vb)
         else:
             self.bar.setColorMap(cmap); self.bar.setLevels(lv)
@@ -446,9 +449,8 @@ class MapView(QWidget):
                                              color=style.TEXT_2)
         self.plot.getAxis('left').setLabel(f'延时 ({ds.t_unit})', color=style.TEXT_2)
         bar_axis = self.bar.getAxis('right')
-        bar_axis.setWidth(None)  # let AxisItem reserve both the measured tick width and rotated title
+        bar_axis.setWidth(None)  # let AxisItem reserve the measured tick width
         bar_axis.setStyle(autoExpandTextSpace=True, tickTextOffset=5)
-        bar_axis.setLabel(ds.signal.label, color=style.TEXT_2)
         self.plot.setTitle(title, color=style.TEXT_2, size='8pt') if title else self.plot.setTitle(None)
         self.default_rect = rect
         self.plot.vb.setLimits(xMin=rect.left(), xMax=rect.right(), yMin=rect.top(), yMax=rect.bottom())

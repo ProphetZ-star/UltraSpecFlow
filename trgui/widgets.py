@@ -201,21 +201,29 @@ class SourcePicker(QComboBox):
         super().__init__()
         self.pins = 0
         self.base = []                 # the texts set_sources gave, before any status was added
+        self.tips = []                 # their tooltips: which pin, or the cursor
         self.activated.connect(self._activated)
 
     def set_sources(self, sources, unit, current=None):
         with QSignalBlocker(self):
             self.clear()
             self.pins = 0
+            # The filled coloured dot marks a pin, the hollow one the cursor: the text is just the value.
+            self.tips = []
             for value, chip in sources:
                 if chip is None:
-                    self.addItem(_dot(style.TEXT, True), f'{concise(value)} {unit} · 光标', float(value))
+                    self.addItem(_dot(style.TEXT, True), f'{concise(value)} {unit}', float(value))
+                    self.tips.append('探索页光标')
                 else:
                     self.pins += 1
                     self.addItem(_dot(style.PIN_COLORS[chip % len(style.PIN_COLORS)]),
-                                 f'{concise(value)} {unit} · 钉点 {self.pins}', float(value))
+                                 f'{concise(value)} {unit}', float(value))
+                    self.tips.append(f'探索页钉点 {self.pins}')
             self.addItem('手动输入', None)
+            self.tips.append('')
             self.base = [self.itemText(i) for i in range(self.count())]
+            for i, tip in enumerate(self.tips):
+                self.setItemData(i, tip or None, Qt.ToolTipRole)
         self.show_value(current)
 
     @property
@@ -230,7 +238,7 @@ class SourcePicker(QComboBox):
                 self.removeItem(self.count() - 1)
             for i, text in enumerate(self.base):
                 self.setItemText(i, text)
-                self.setItemData(i, None, Qt.ToolTipRole)
+                self.setItemData(i, self.tips[i] or None, Qt.ToolTipRole)
 
     def add_extra(self, text, tip=''):
         with QSignalBlocker(self):
@@ -392,32 +400,30 @@ class Chip(QFrame):
     def __init__(self, value: float, text: str, color: str, hidden: bool):
         super().__init__()
         self.value = value
-        self.setStyleSheet('QFrame { background: transparent; border: 0; }')
-        lay = QHBoxLayout(self); lay.setContentsMargins(8, 1, 3, 1); lay.setSpacing(5)
+        self.setObjectName('pinChip')
+        self.setAttribute(Qt.WA_Hover)
+        self.setStyleSheet(f'QFrame#pinChip {{ background: transparent; border: 0; border-radius: 4px; }}'
+                           f'QFrame#pinChip:hover {{ background: {style.FIELD}; }}')
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip('左键隐藏 / 显示；右键修改数值或移除')
+        lay = QHBoxLayout(self); lay.setContentsMargins(6, 1, 6, 1); lay.setSpacing(5)
         dot = QLabel('●'); dot.setStyleSheet(f'color: {color}; font-size: 9pt;')
         txt = QLabel(text)
         if hidden:
             txt.setStyleSheet(f'color: {style.TEXT_3}; text-decoration: line-through;')
             dot.setStyleSheet(f'color: {style.TEXT_3}; font-size: 9pt;')
-        for w in (dot, txt):
-            w.setCursor(Qt.PointingHandCursor)
-            w.setToolTip('点击隐藏 / 显示这条曲线')
-            w.mousePressEvent = lambda _e: self.toggled.emit(self.value)
-        pen = QToolButton(); pen.setText('✎'); pen.setToolTip('修改数值'); pen.setCursor(Qt.PointingHandCursor)
-        x = QToolButton(); x.setText('×'); x.setToolTip('移除'); x.setCursor(Qt.PointingHandCursor)
-        pen.setObjectName('pinEdit'); x.setObjectName('pinRemove')
-        for b in (pen, x):
-            b.setStyleSheet(f'QToolButton {{ border: 0; color: {style.TEXT_3}; padding: 0 3px; }}'
-                            f'QToolButton:hover {{ color: {style.ACCENT}; }}')
-        pen.clicked.connect(lambda: self.edited.emit(self.value))
-        x.clicked.connect(lambda: self.removed.emit(self.value))
-        lay.addWidget(dot); lay.addWidget(txt); lay.addWidget(pen); lay.addWidget(x)
+        lay.addWidget(dot); lay.addWidget(txt)
+
+    def mousePressEvent(self, event):
+        # Only the left button toggles; the right button opens the menu without hiding the curve first.
+        if event.button() == Qt.LeftButton:
+            self.toggled.emit(self.value)
+        event.accept()
 
     def contextMenuEvent(self, event):
         from PySide6.QtWidgets import QMenu
         menu = QMenu(self)
         menu.addAction('修改数值…', lambda: self.edited.emit(self.value))
-        menu.addAction('隐藏 / 显示', lambda: self.toggled.emit(self.value))
         menu.addAction('移除', lambda: self.removed.emit(self.value))
         menu.exec(event.globalPos())
 
