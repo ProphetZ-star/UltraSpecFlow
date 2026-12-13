@@ -12,6 +12,7 @@ from ..plotting import CurvePlot, styled_plot, spectral_title, sequential_map, _
 from ..widgets import (Card, NumberEdit, Segmented, button, checkbox, field,
                        hbox, hr, label, parse_float, sec)
 from .base import Page
+from .damped import DampedPane
 
 
 def combo(items):
@@ -79,6 +80,7 @@ class OscillationPage(Page):
                                 button('去动力学拟合', 'small', self.to_fit)))
         self.channel = combo([])
         p.add(self.channel)
+        self.damped = DampedPane(self)
         p.add(hr())
         self.time_label = p.add(sec('时间窗'))
         self.lo, self.hi = NumberEdit(), NumberEdit()
@@ -87,7 +89,7 @@ class OscillationPage(Page):
         p.add(self.runs)
         self.diagnostic = p.add(label('', 'quiet', wrap=True))
         p.add(hr())
-        p.add(sec('频谱设置'))
+        self.settings_title = p.add(sec('频谱设置'))
         self.method = Segmented([('fft','FFT'), ('ls','Lomb–Scargle')], 'fft')
         p.add(self.method)
         self.window = combo([('Hann 窗','hann'), ('矩形窗','boxcar')])
@@ -97,7 +99,8 @@ class OscillationPage(Page):
         self.unit = combo([])
         p.add(hbox(self.metric, self.unit))
         self.low, self.high = NumberEdit(), NumberEdit()
-        p.add(hbox(field('频率下限', self.low), field('频率上限', self.high)))
+        self.damped.controls()
+        self.band = p.add(hbox(field('频率下限', self.low), field('频率上限', self.high)))
         for edit in (self.lo, self.hi, self.low, self.high):
             edit.setPlaceholderText('自动')
             edit.textChanged.connect(self.changed)
@@ -176,6 +179,12 @@ class OscillationPage(Page):
         self.key = key
         self.owner = self.entry
         self.data = self.result = None
+        self.damped.cache.clear()
+        self.damped.plot.reset()
+        self.damped.table.setRowCount(0)
+        self.damped.mode.setValue('spectrum')
+        self.damped.mode.setEnabled(False)
+        self.damped.switch()
         self.trace.reset()
         self.region.hide()
         self.line.reset()
@@ -284,9 +293,10 @@ class OscillationPage(Page):
         for box, k in ((self.low, 'low'), (self.high, 'high')):
             v = stored.get(k)
             box.setText(None if v is None else v*self.scale)
+        self.damped.mode.setEnabled(True)
+        self.damped.load(stored)
         self.loading = False
-        self.changed()
-        self.render()
+        self.damped.switch()
 
     def options(self):
         opts = dict(method=self.method.value(), metric=self.metric.currentData(),
@@ -307,6 +317,7 @@ class OscillationPage(Page):
         if self.loading or self.data is None or self.channel.currentIndex() < 0:
             return
         self.index = self.channel.currentData()
+        self.changed()
         self.render()
 
     def convert(self, *_):
@@ -321,6 +332,7 @@ class OscillationPage(Page):
                     box.setText(v*new/self.scale)
             except ValueError:
                 box.clear()
+        self.damped.convert(new/self.scale)
         self.scale = new
         self.loading = False
         self.changed()
@@ -330,7 +342,8 @@ class OscillationPage(Page):
         if self.loading or self.data is None:
             return
         self.message()
-        is_fft = self.method.value() == 'fft'
+        fit = self.damped.active()
+        is_fft = not fit and self.method.value() == 'fft'
         self.window.setVisible(is_fft)
         self.mean.setVisible(is_fft)
         self.metric.setEnabled(not is_fft)
@@ -340,9 +353,9 @@ class OscillationPage(Page):
         self.region.hide()
         self.caution.clear()
         self.diagnostic.clear()
-        self.note.setText('谱振幅反映所选时间窗，不等于初始振幅。谱峰归属需独立验证。')
+        self.note.setText('请检查拟合设置' if fit else '谱振幅反映所选时间窗，不等于初始振幅。谱峰归属需独立验证。')
         try:
-            opts = self.options()
+            opts = self.damped.options() if fit else self.options()
             sample = sampling(self.t, opts['lo'], opts['hi'])
         except ValueError as exc:
             self.message(str(exc))
@@ -355,18 +368,26 @@ class OscillationPage(Page):
             text += f'\n等间距 · 采样上限 {sample.nyquist*self.scale:.5g} {u}'
             if is_fft:
                 text += f'\nFFT 间隔 {self.scale/(len(sample.times)*sample.dt):.5g} {u}'
-            else:
+            elif not fit:
                 edge = sample.nyquist - .5/sample.span
                 upper = min(opts['high'] or edge, edge)
                 text += f'\n搜索上限 {upper*self.scale:.5g} {u}（避开采样边界）'
         else:
             d = np.diff(sample.times)
             text += f'\n非等距 · 步长 {d.min():.4g}–{d.max():.4g} {self.ds.t_unit}'
-            if not is_fft:
+            if not is_fft and not fit:
                 upper = opts['high'] or .5/sample.dt
                 text += f'\n搜索上限 {upper*self.scale:.4g} {u}（非等距无统一奈奎斯特上限，注意混叠）'
+        if fit and not sample.uniform:
+            text += ' · 注意混叠'
         self.diagnostic.setText(text)
         self.caution.setText(artifact_warning(sample, self.zeros, self.fwhm))
+        if fit:
+            last = self.damped.cache.get(self.damped.key())
+            self.note.setText('设置已改，仍显示上次拟合。请重新运行。' if last and last[1] != opts
+                              else '振幅和相位以 t = 0 为准。弱信号相位留空。')
+            self.go.setEnabled(self.token is None)
+            return
         if is_fft and not sample.uniform:
             self.message('不能直接 FFT。请选择等间距区段或 Lomb–Scargle。')
             return
@@ -385,6 +406,9 @@ class OscillationPage(Page):
         if self.s.data_key(self.entry, self.cfg) != self.key:
             self.refresh()
             self.message('数据已改变，请重新拟合')
+            return
+        if self.damped.active():
+            self.damped.run()
             return
         try:
             opts = self.options()
@@ -405,7 +429,7 @@ class OscillationPage(Page):
         self.task('计算振荡频谱', lambda token: analyze(t, y, cancel=token, **opts), accept)
 
     def save_settings(self):
-        if self.result is None or self.entry is not self.s.entry:
+        if self.damped.active() or self.result is None or self.entry is not self.s.entry:
             return
         settings = dict(self.used, source=self.key, channel=self.index, unit=self.unit.currentData())
         if self.entry.analysis.get('oscillation') != settings:
@@ -427,6 +451,9 @@ class OscillationPage(Page):
         self.trace.getPlotItem().setLabel('left', self.ds.signal.label)
         self.bottom.setTitle('拟合残差 · ' + self.channel.currentText())
         self.trace.getViewBox().autoRange()
+        if self.damped.active():
+            self.damped.render()
+            return
         if self.result is None:
             self.readout.setText('蓝色区间为待分析时间窗')
             return
