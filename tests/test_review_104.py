@@ -168,11 +168,11 @@ def test_fit_pages_offer_explore_curves(win):
     explore.to_fit(); wait()
     fit = w.pages['fit']
     assert fit.settings()['center'] == float(ds.wl[10])
-    assert fit.source.count() == 4 and fit.source.currentIndex() == 2 and fit.source.pins == 2
+    assert fit.source.count() == 5 and fit.source.currentIndex() == 3 and fit.source.pins == 2
     assert '2 条可见钉点' in fit.source_field.findChild(QLabel).text()
     assert fit.source_note.isVisibleTo(fit.panel)
-    fit.source.activated.emit(0)
-    assert fit.settings()['center'] == wl[1] and fit.source.currentIndex() == 0
+    fit.source.activated.emit(1)
+    assert fit.settings()['center'] == wl[1] and fit.source.currentIndex() == 1
     fit.center_wl.setText('600')
     assert fit.source.currentText() == '手动输入'
     w.show_page('explore'); wait()

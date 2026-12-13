@@ -8,6 +8,7 @@ from .. import style
 from ..widgets import external_plot
 from ..widgets import NumberEdit, SourcePicker, mark_input, source_title
 from .base import Page
+from .comparison import table_stack
 from .curve_results import CurveResults
 
 # Same column order as the kinetics table: inputs, results, then 固定 last.
@@ -43,7 +44,7 @@ class PeakPage(Page):
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Interactive)
         self.table.setColumnWidth(0, 184)
         self.table.horizontalHeader().setSectionResizeMode(FIX_COL, QHeaderView.ResizeToContents)
-        box.add(self.table)
+        table_stack(self, box)
         self.status = label('', 'quiet', wrap=True)
         self.warn = label('', 'warn', wrap=True)
         self.warn.hide()
@@ -94,7 +95,6 @@ class PeakPage(Page):
         self.table.itemChanged.connect(self.edited)
         for field_ in (self.delay, self.width, self.lo, self.hi):
             field_.textChanged.connect(self.edited)
-        self.source.picked.connect(lambda v: self.delay.setText(str(v)))
         self.delay.textChanged.connect(self._show_source)
         self.s.pinsChanged.connect(self._update_source)
         self.loading = False
@@ -160,12 +160,12 @@ class PeakPage(Page):
         ds = self.data()
         if self.entry is e and self.unit == ds.wl_unit:
             self._update_source()
-            if self.result is not None and not self.current():
-                self.edited()
-            elif self.result is None:
-                self.preview()
+            if self.batch.compare.active:
+                return
+            self.edited()
             return
         self.key = self.result = None
+        self.batch.cfg = None
         self.entry, self.unit = e, ds.wl_unit
         self.loading = True
         self.unit_label.setText(f'光谱范围（起止，{self.unit}）')
@@ -194,7 +194,7 @@ class PeakPage(Page):
         elif saved:
             record = e.analysis['peaks']
             if self.batch.valid(record):
-                self.run()
+                self.batch.compute([record['settings']], restore=True)
             else:
                 self.warn.setText('数据已改变，请重新拟合')
                 self.warn.show()
@@ -247,6 +247,8 @@ class PeakPage(Page):
         if self.loading:
             return
         self.batch.refresh()
+        if self.batch.compare.active:
+            return
         if self.current():
             self.show_result(self.batch.cfg,self.result,self.key)
             return
@@ -289,7 +291,7 @@ class PeakPage(Page):
         self.resid.line(r.x, r.y-r.total, style.ACCENT, 1)
 
     def run(self):
-        if self.s.entry is None:
+        if self.s.entry is None or self.batch.compare.active:
             return
         try:
             settings = self.settings()
@@ -331,13 +333,13 @@ class PeakPage(Page):
         self.preview()
 
     def add_figure(self):
-        if not self.current():
+        if self.batch.compare.active or not self.current():
             self.s.message.emit('请先对当前数据重新拟合')
             return
         self.s.add_figure('peaks', self.batch.cfg, f'光谱峰拟合 · {self.result.delay:.6g} ps')
 
     def export_csv(self):
-        if not self.current():
+        if self.batch.compare.active or not self.current():
             self.s.message.emit('请先对当前数据重新拟合')
             return
         path, _ = QFileDialog.getSaveFileName(self.center, '导出峰参数', 'peaks.csv', 'CSV (*.csv)')

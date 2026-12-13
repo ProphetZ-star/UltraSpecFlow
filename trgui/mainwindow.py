@@ -272,6 +272,11 @@ class MainWindow(QMainWindow):
     def show_page(self, key):
         if key != 'pre' and not self.confirm_leave():
             return
+        if self.current == 'fit' and key != 'fit':
+            fit = self.pages['fit']
+            fit.batch.compare.leave()
+            fit.peak.batch.compare.leave()
+            fit.stale = True
         page = self.pages[key]
         if key == 'ana' and self.current != key:
             page.stale = True

@@ -5,6 +5,7 @@ import json
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QMenu, QMessageBox
 
+from .comparison import Comparison
 from ..widgets import button, hbox, label
 
 
@@ -37,11 +38,12 @@ class CurveResults:
         self.s.entriesChanged.connect(self.cache.clear)
         self.s.entriesChanged.connect(self.failed.clear)
         self.cfg = None
+        self.compare = Comparison(self)
 
     def busy(self, label):
         self.all.setEnabled(not label and bool(self.s.entry) and bool(self.targets()))
-        self.box.setEnabled(not label)
-        self.page.go.setEnabled(not label)
+        self.box.setEnabled(not label or self.compare.inflight)
+        self.page.go.setEnabled(not label and not self.compare.active)
 
     def valid(self, record):
         cfg = record['settings']
@@ -73,6 +75,12 @@ class CurveResults:
             return '参数已修改'
         return '有警告' if rec.get('warnings') else '已拟合'
 
+    def output_records(self):
+        records = self.records()
+        if self.compare.active:
+            return [r for _, _, r in self.compare.rows(records) if r]
+        return records
+
     def refresh(self):
         p, box = self.page, self.box
         if not self.s.entry or not box.base:
@@ -85,19 +93,33 @@ class CurveResults:
         records = {self.key(r['settings']):r for r in self.records()}
         self.all.setText(f'拟合全部（{len(targets)} 条）')
         self.all.setEnabled(bool(targets) and not self.s.is_busy)
-        self.queue.setEnabled(bool(records))
-        self.csv.setEnabled(bool(records))
+        if self.compare.active and (box.pins < 2 or self.compare.entry is not self.s.entry):
+            self.compare.leave()
+        rows = self.compare.rows(list(records.values())) if self.compare.active else []
+        count = sum(bool(r) for _, _, r in rows) if self.compare.active else len(records)
+        for btn, action in ((self.queue, '加入'), (self.csv, '导出')):
+            if self.compare.active:
+                btn.setText(f'{action}显示的 {count} 条')
+                btn.setToolTip(f'仅{action}当前可见钉点的 {count} 条有效结果，排除隐藏钉点和其他已保存结果')
+            else:
+                btn.setText(f'全部加入（{count} 条）' if action == '加入' else f'导出全部（{count} 条）')
+                btn.setToolTip(f'{action}本文件全部 {count} 条有效结果，含隐藏钉点及其他已保存结果')
+            btn.setEnabled(count > 0)
         unit = draft.get('wl_unit', p._unit or '') if self.mode == 'fit' else 'ps'
         box.clear_extra()
         self.options, shown = [], set()
         for i in range(len(box.base)):
-            value = box.itemData(i) if i < box.manual else draft.get(self.coord)
+            kind = box.kinds[i]
+            if kind == 'all':
+                self.options.append((None, None, False))
+                continue
+            value = draft.get(self.coord) if kind == 'manual' else box.itemData(i)
             cfg = dict(draft, **{self.coord: value}) if draft and value is not None else None
             rec = records.get(self.key(cfg)) if cfg else None
             if cfg:
                 shown.add(self.key(cfg))
             state = self.status(draft, cfg, rec) if cfg else ''
-            if i < box.manual:
+            if kind != 'manual':
                 text = box.base[i] + (f' · {state}' if state else '')
             else:
                 text = f'手动输入 · {cfg[self.coord]:.7g} {unit} · {state}' if state else box.base[i]
@@ -114,6 +136,9 @@ class CurveResults:
             state = self.status(draft, cfg, rec)
             box.add_extra(f'其他已保存 · {cfg[self.coord]:.7g} {unit_} · {state}', self.failed.get((id(self.s.entry), key), ''))
             self.options.append((cfg, rec, True))
+        if self.compare.active:
+            self.compare.draw(draft, rows)
+            return
         box.show_value(draft.get(self.coord))
         self.note.setText('参数已修改，当前显示上次拟合结果')
         self.note.setVisible(bool(self.cfg and p.result is not None and draft != self.cfg))
@@ -159,10 +184,33 @@ class CurveResults:
     def select(self, index):
         if not 0 <= index < len(self.options):
             return
+        kind = self.box.kinds[index]
+        if kind == 'all':
+            self.compare.enter()
+            return
         cfg, rec, other = self.options[index]
         p = self.page
+        was_all = self.compare.active
+        restoring = self.compare.inflight
+        self.compare.leave()
+        if kind == 'pin' and was_all:
+            # Follow the overlaid result even when the shared draft width changed.
+            position = self.box.itemData(index)
+            rec = next((r for x, _, r in self.compare.rows(self.records()) if x == position), None)
+            if rec:
+                cfg = rec['settings']
+        if kind in ('pin', 'cursor'):
+            self.compare.position.setText(str(self.box.itemData(index)))
+        if was_all:
+            if self.mode == 'fit':
+                p._fill_table(p.result)
+                p.draw()
+            else:
+                p.edited()
+            if kind == 'manual':
+                return
         if other:
-            # The picker's own handler only fills pins and the cursor; a saved result brings back its window.
+            # Saved results include the original window width.
             box = p.center_wl if self.mode == 'fit' else p.delay
             width = p.half if self.mode == 'fit' else p.width
             box.setText(str(cfg[self.coord]))
@@ -176,6 +224,9 @@ class CurveResults:
         key = self.s.data_key(self.s.entry, cfg)
         if key in self.cache:
             self.display(cfg, self.cache[key])
+        elif restoring and self.s.is_busy:
+            self.clear()
+            self.compare.pending_single = cfg
         else:
             self.compute([cfg], restore=True)
 
@@ -241,6 +292,29 @@ class CurveResults:
             if s.entry is not e or displayed is not e:
                 s.message.emit(f'{s.name_of(e)} · 成功 {len(good)} / {len(rows)} 条')
                 return
+            if self.compare.active:
+                # A successful batch supersedes the earlier selected window at that pin.
+                current = self.compare.position.text()
+                try:
+                    current = float(current)
+                except ValueError:
+                    current = None
+                selected = next(((c, r) for c, r in good if c[self.coord] == current), None)
+                if selected:
+                    self.cfg, self.page.result = selected
+                    key = s.data_key(e, self.cfg)
+                    if self.mode == 'fit':
+                        self.page.result_key = (s.data_key(e), key)
+                        s.fits[id(e)] = (self.cfg, self.page.result, self.page.result_key)
+                    else:
+                        self.page.key = key
+                if good and self.compare.preferred and any(
+                        c[self.coord] == self.compare.preferred[self.coord] for c, _ in good):
+                    self.compare.preferred = None
+                self.compare.errors.clear()
+                self.refresh()
+                s.message.emit(f'成功 {len(good)} / {len(rows)} 条')
+                return
             if good:
                 box = self.page.center_wl if self.mode == 'fit' else self.page.delay
                 try:
@@ -258,7 +332,7 @@ class CurveResults:
         s.run_async('逐条拟合', work, done)
 
     def add_all(self):
-        records = self.records()
+        records = self.output_records()
         if not records:
             self.s.message.emit('数据已改变，请重新拟合')
             return
@@ -275,7 +349,7 @@ class CurveResults:
         path, _ = QFileDialog.getSaveFileName(self.box, '导出全部', 'fits.csv', 'CSV (*.csv)')
         if not path:
             return
-        rows = self.records()
+        rows = self.output_records()
         if not rows:
             self.s.message.emit('数据已改变，请重新拟合')
             return

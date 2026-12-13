@@ -255,9 +255,10 @@ def test_source_picker_shows_only_values():
     make_app()
     box = SourcePicker()
     box.set_sources([(605.87, 0), (650.0, 1), (700.0, None)], 'nm')
-    assert [box.itemText(i) for i in range(box.count())] == ['605.87 nm', '650 nm', '700 nm', '手动输入']
-    assert box.itemData(0, Qt.ToolTipRole) == '探索页钉点 1' and box.itemData(2, Qt.ToolTipRole) == '探索页光标'
-    box.setItemText(0, '605.87 nm · 已拟合'); box.setItemData(0, '失败原因', Qt.ToolTipRole)
+    assert [box.itemText(i) for i in range(box.count())] == ['全部曲线（2 条）', '605.87 nm', '650 nm', '700 nm', '手动输入']
+    assert box.kinds == ['all', 'pin', 'pin', 'cursor', 'manual']
+    assert box.itemData(1, Qt.ToolTipRole) == '探索页钉点 1' and box.itemData(3, Qt.ToolTipRole) == '探索页光标'
+    box.setItemText(1, '605.87 nm · 已拟合'); box.setItemData(1, '失败原因', Qt.ToolTipRole)
     box.add_extra('其他已保存 · 720 nm')
     box.clear_extra()
-    assert box.count() == 4 and box.itemText(0) == '605.87 nm' and box.itemData(0, Qt.ToolTipRole) == '探索页钉点 1'
+    assert box.count() == 5 and box.itemText(1) == '605.87 nm' and box.itemData(1, Qt.ToolTipRole) == '探索页钉点 1'

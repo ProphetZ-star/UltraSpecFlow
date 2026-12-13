@@ -215,6 +215,7 @@ class SourcePicker(QComboBox):
 
     def __init__(self):
         super().__init__()
+        self.kinds = []
         self.pins = 0
         self.base = []                 # the texts set_sources gave, before any status was added
         self.tips = []                 # their tooltips: which pin, or the cursor
@@ -223,18 +224,24 @@ class SourcePicker(QComboBox):
     def set_sources(self, sources, unit, current=None):
         with QSignalBlocker(self):
             self.clear()
-            self.pins = 0
+            self.pins = sum(i is not None for _, i in sources)
+            self.kinds = []
             # The filled coloured dot marks a pin, the hollow one the cursor: the text is just the value.
             self.tips = []
+            if self.pins >= 2:
+                self.kinds.append('all')
+                self.addItem(f'全部曲线（{self.pins} 条）', None)
+                self.tips.append('比较所有可见钉点的观测和拟合结果')
             for value, chip in sources:
+                self.kinds.append('cursor' if chip is None else 'pin')
                 if chip is None:
                     self.addItem(_dot(style.TEXT, True), f'{concise(value)} {unit}', float(value))
                     self.tips.append('探索页光标')
                 else:
-                    self.pins += 1
                     self.addItem(_dot(style.PIN_COLORS[chip % len(style.PIN_COLORS)]),
                                  f'{concise(value)} {unit}', float(value))
-                    self.tips.append(f'探索页钉点 {self.pins}')
+                    self.tips.append(f'探索页钉点 {chip + 1}')
+            self.kinds.append('manual')
             self.addItem('手动输入', None)
             self.tips.append('')
             self.base = [self.itemText(i) for i in range(self.count())]
@@ -245,11 +252,12 @@ class SourcePicker(QComboBox):
     @property
     def manual(self) -> int:
         """The index of 「手动输入」."""
-        return len(self.base) - 1
+        return self.kinds.index('manual') if self.kinds else -1
 
     def clear_extra(self):
         """Drop the appended items and any status text, back to what set_sources gave."""
         with QSignalBlocker(self):
+            del self.kinds[len(self.base):]
             while self.count() > len(self.base):
                 self.removeItem(self.count() - 1)
             for i, text in enumerate(self.base):
@@ -258,6 +266,7 @@ class SourcePicker(QComboBox):
 
     def add_extra(self, text, tip=''):
         with QSignalBlocker(self):
+            self.kinds.append('saved')
             self.addItem(_dot(style.TEXT_3, True), text, None)
             i = self.count() - 1
             self.setItemData(i, QColor(style.TEXT_3), Qt.ForegroundRole)
@@ -268,7 +277,9 @@ class SourcePicker(QComboBox):
     def show_value(self, value):
         index = self.manual
         if value is not None:
-            for i in range(self.manual):
+            for i, kind in enumerate(self.kinds):
+                if kind not in ('pin', 'cursor'):
+                    continue
                 v = self.itemData(i)
                 if abs(v - value) <= 1e-9 * max(1., abs(v)):
                     index = i
@@ -277,7 +288,7 @@ class SourcePicker(QComboBox):
             self.setCurrentIndex(index)
 
     def _activated(self, index):
-        value = self.itemData(index) if index < self.manual else None
+        value = self.itemData(index) if self.kinds[index] in ('pin', 'cursor') else None
         if value is not None:
             self.picked.emit(float(value))
 

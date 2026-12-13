@@ -12,7 +12,7 @@ def test_multi(win, monkeypatch, tmp_path):
     f.batch.batch()
     win.wait()
     assert len(f.batch.records()) == 2
-    f.batch.select(0)
+    f.batch.select(f.source.kinds.index('pin'))
     old = f.result
     assert f.batch.cfg['center'] == 532.
     f.center_wl.setText('604')
@@ -142,7 +142,7 @@ def test_peak_series_positions(win, tmp_path):
         assert 'values' in s.series_record(s.entry,'peaks',r['settings'])
     p.batch.add_all()
     assert [r['title'] for r in s.project.figures] == ['光谱峰拟合 · 0 ps', '光谱峰拟合 · 1 ps']
-    p.batch.select(0)
+    p.batch.select(p.source.kinds.index('pin'))
     p.delay.setText('1')
     assert p.current() and p.result.delay == 0.
     del s.entry.analysis['peak_fits']
@@ -180,11 +180,11 @@ def test_one_curve_list_with_status(win):
     s.pin('wl', 604.)
     f.batch.batch()
     win.wait()
-    pins = [f.source.itemText(i) for i in range(f.source.manual)]
+    pins = [f.source.itemText(i) for i, kind in enumerate(f.source.kinds) if kind == 'pin']
     assert len(pins) >= 2 and all(t.endswith(('已拟合', '有警告')) for t in pins[:2])
     assert not any(other for _, _, other in f.batch.options)
-    f.source.activated.emit(0)
-    assert f.batch.cfg['center'] == 532. and f.source.currentIndex() == 0
+    f.source.activated.emit(1)
+    assert f.batch.cfg['center'] == 532. and f.source.currentIndex() == 1
 
 
 def test_manual_result_is_not_listed_as_other(win):

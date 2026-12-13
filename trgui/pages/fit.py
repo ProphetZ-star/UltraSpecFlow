@@ -21,6 +21,7 @@ from ..plotting import CurvePlot, align_left_axes, spectral_title
 from ..widgets import (Card, Segmented, button, checkbox, field, fit_checkbox, fmt, hbox, hr, label, parse_float, sec)
 from .base import Page, Switch
 from .peaks import PeakPage
+from .comparison import table_stack
 from .curve_results import CurveResults
 from PySide6.QtWidgets import QStackedWidget
 
@@ -70,7 +71,7 @@ class FitPage(Page):
         self.table.verticalHeader().setDefaultSectionSize(24)
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(QHeaderView.Stretch)
-        self.table_card.add(self.table)
+        table_stack(self, self.table_card)
         self.warn = label('', 'warn', wrap=True); self.warn.hide()
         self.stats = label('', 'quiet', wrap=True)
         self.table_card.add(hbox(self.stats, margins=(10, 4, 10, 2)), 0)
@@ -95,7 +96,6 @@ class FitPage(Page):
         self.table.itemChanged.connect(self._edited)
         for field in (self.center_wl, self.half):
             field.textChanged.connect(self._window_edited)
-        self.source.picked.connect(lambda v: self.center_wl.setText(_number(v)))
         self.center_wl.textChanged.connect(self._show_source)
         self.s.pinsChanged.connect(self._update_source)
         for field in (self.t_lo, self.t_hi, self.base_lo, self.base_hi,
@@ -330,6 +330,8 @@ class FitPage(Page):
         if self.s.fit_center is not None:
             self.mode.setValue('kinetics')
         peaks = self.mode.value() == 'peaks'
+        inactive = self.batch if peaks else self.peak.batch
+        inactive.compare.leave()
         self.views.setCurrentIndex(int(peaks))
         self.panel.setCurrentIndex(int(peaks))
         self.panel.setEnabled(self.s.entry is not None)
@@ -345,7 +347,11 @@ class FitPage(Page):
         self._update_source()
         self.draw()
         if refit:
-            self.run()
+            record = self.s.entry.analysis['fit']
+            if record.get('input_key') and self.batch.valid(record):
+                self.batch.compute([record['settings']], restore=True)
+            else:
+                self.run()
 
     def _load_entry(self):
         e = self.s.entry
@@ -361,6 +367,7 @@ class FitPage(Page):
         if self._entry_seen is not e or self._unit_blocked:
             self._unit_blocked = False
             self._entry_seen = e
+            self.batch.cfg = None
             self._expired = False
             self.result = self.result_key = None
             self.error.hide()
@@ -430,6 +437,8 @@ class FitPage(Page):
             # A manual zoom is in the old coordinates. The residual follows this X axis.
             self.curve.getViewBox().enableAutoRange(x=True)
         self.curve.set_scale(mode); self.resid.set_scale(mode)
+        if self.batch.compare.active:
+            return
         self.curve.reset(); self.resid.reset()
         ds = self.s.fit_dataset(cfg.get('skip_svd',True) if self.result else self.skip_svd.isChecked())
         try:
@@ -535,6 +544,8 @@ class FitPage(Page):
 
     # ---- actions ----------------------------------------------------------------------------------------------
     def run(self):
+        if self.batch.compare.active:
+            return
         try:
             settings = self.settings()
         except ValueError as exc:
@@ -567,7 +578,7 @@ class FitPage(Page):
         self.s.run_async('拟合', lambda: self.s.run_fit(ds, settings), done, failed)
 
     def _current_result(self):
-        if (self.s.entry is None or self._entry_seen is not self.s.entry or
+        if (self.batch.compare.active or self.s.entry is None or self._entry_seen is not self.s.entry or
                 self.result is None or not self.batch.cfg or self.result_key[1] != self.s.data_key(self.s.entry,self.batch.cfg)):
             self._enable_outputs(False)
             self.s.message.emit('请先按当前设置重新拟合，再导出或加入出图')
