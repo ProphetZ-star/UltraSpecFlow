@@ -31,6 +31,7 @@ class AnalysisPage(Page):
     def __init__(self, session, window):
         super().__init__(session, window)
         self._entry_seen = None
+        self._running = False
         self.result = None
         self.result_key = None
         self.drafts = {}
@@ -343,7 +344,6 @@ class AnalysisPage(Page):
                 p.legend_strip.sync_curves()
             self.p_resid.set_data(None)
             self.views.setCurrentWidget(self.guide)
-            self.guide_run.setEnabled(not self.s.is_busy)
             return
         colors = style.PIN_COLORS
         labels = [self._tau_text(t, ds.t_unit) for t in r.taus]
@@ -443,7 +443,14 @@ class AnalysisPage(Page):
         self.warn.setText('\n'.join('⚠ ' + log_text(w) for w in r.warnings)); self.warn.setVisible(bool(r.warnings))
 
     # ---- actions ----------------------------------------------------------------------------------------------
+    def _set_running(self, running):
+        self._running = running
+        self.go.setEnabled(not running)
+        self.guide_run.setEnabled(not running)
+
     def run(self):
+        if self._running or self.s.entry is None:
+            return
         try:
             settings = self.settings()
         except ValueError as exc:
@@ -451,10 +458,10 @@ class AnalysisPage(Page):
         self.error.hide()
         ds = self.s.fit_dataset(settings['skip_svd'])
         entry, key = self.s.entry, self._key()
-        self.go.setEnabled(False)
+        self._set_running(True)
 
         def done(result):
-            self.go.setEnabled(True)
+            self._set_running(False)
             if not any(x is entry for x in self.s.entries) or key[0] != self.s.data_key(entry):
                 self.s.message.emit('数据已改变，请重新拟合')
                 return
@@ -469,9 +476,16 @@ class AnalysisPage(Page):
             self.s.message.emit('全局分析完成 · τ = ' + ', '.join(self._tau_text(t, ds.t_unit)[4:] for t in result.taus))
 
         def failed(detail):
-            self.go.setEnabled(True); self.error.setText(f'全局分析失败：{detail}'); self.error.show()
+            self._set_running(False)
+            if self.s.entry is not entry or key[0] != self.s.data_key(entry):
+                return
+            self.error.setText(f'全局分析失败：{detail}'); self.error.show()
 
-        self.s.run_async('全局分析', lambda: self.s.run_global(ds, settings), done, failed)
+        try:
+            self.s.run_async('全局分析', lambda: self.s.run_global(ds, settings), done, failed)
+        except Exception:
+            self._set_running(False)
+            raise
 
     def add_figure(self):
         saved = self.s.globals.get(id(self.s.entry))

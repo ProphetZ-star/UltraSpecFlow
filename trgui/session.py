@@ -167,11 +167,7 @@ class Session(QObject):
         self._proc: OrderedDict = OrderedDict()
         self.fits: dict = {}           # id(entry) -> (settings, FitResult)
         self.globals: dict = {}        # id(entry) -> (settings, GlobalResult)
-        self.cursor = (None, None)     # (λ, t)
-        # The position stays (pin buttons, inputs and defaults use it); Explore shows the cursor and its dashed
-        # curves only after a click on the map or a typed value, and a click elsewhere hides it again.
-        self.cursor_shown = False
-        self.fit_center = None         # λ handed from Explore to Fit
+        self._reset_cursor()
         self._pool = QThreadPool.globalInstance()
         self._tasks = set()
         self._busy = 0
@@ -193,10 +189,16 @@ class Session(QObject):
     def name_of(self, entry: Entry) -> str:
         return entry.meta.get('name') or Path(entry.source).stem
 
+    def _reset_cursor(self):
+        self.cursor = (None, None)
+        self.cursor_shown = False
+        self.fit_center = None
+
     def set_current(self, index: int):
         if index != self.index:
             if not self.confirm_leave():
                 return
+            self._reset_cursor()
             self.index = index
             self.currentChanged.emit()
 
@@ -308,6 +310,7 @@ class Session(QObject):
         if current is not None and any(e is current for e in self.entries):
             self.index = next(i for i, e in enumerate(self.entries) if e is current)
         else:
+            self._reset_cursor()
             self.index = min(gone[0], len(self.entries) - 1)
         self.dirty = True
         self.entriesChanged.emit(); self.currentChanged.emit(); self.figuresChanged.emit()
@@ -1001,6 +1004,7 @@ class Session(QObject):
         self._clear_history()
         self.project = Project(templates={k: recipe_dict(v) for k, v in DEFAULT_TEMPLATES.items()})
         self.index, self.dirty = -1, False
+        self._reset_cursor()
         self._raw.clear(); self._proc.clear(); self.fits.clear(); self.globals.clear()
         self.entriesChanged.emit(); self.currentChanged.emit(); self.figuresChanged.emit()
 
@@ -1012,6 +1016,7 @@ class Session(QObject):
         self._clear_history()
         self.index = 0 if project.entries else -1
         self.dirty = False
+        self._reset_cursor()
         self._raw.clear(); self._proc.clear(); self.fits.clear(); self.globals.clear()
         self.entriesChanged.emit(); self.currentChanged.emit(); self.figuresChanged.emit()
         return project.check()

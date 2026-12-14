@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import numpy as np
 from PySide6.QtCore import QEvent, QObject, QSettings, Qt
-from PySide6.QtWidgets import QAbstractButton, QApplication
+from PySide6.QtGui import QShortcut
+from PySide6.QtWidgets import QAbstractButton, QApplication, QSplitterHandle
 from PySide6.QtWidgets import QGridLayout, QLineEdit, QSplitter, QVBoxLayout, QWidget
 
 from trcore.export import recommended_preset
@@ -20,8 +21,7 @@ NORM = [('none', '无'), ('peak', '峰 |Z|'), ('point', '某点'), ('area', '∫
 
 
 class _OutsideClick(QObject):
-    """Calls `hide` for a mouse press anywhere in `area` except inside `keep` (the map) and on buttons, which
-    act on the cursor (去拟合 takes it to the fit page) and must still find it when they are released."""
+    """Dismiss on a blank-area left click, never during a plot or legend gesture."""
 
     def __init__(self, area, keep, hide):
         super().__init__(area)          # lives and dies with the area
@@ -29,9 +29,16 @@ class _OutsideClick(QObject):
         QApplication.instance().installEventFilter(self)
 
     def eventFilter(self, obj, event):
-        if (event.type() == QEvent.MouseButtonPress and isinstance(obj, QWidget) and self.area.isVisible()
+        if (event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton
+                and isinstance(obj, QWidget) and self.area.isVisible()
                 and (obj is self.area or self.area.isAncestorOf(obj))
-                and not (obj is self.keep or self.keep.isAncestorOf(obj)) and not isinstance(obj, QAbstractButton)):
+                and obj.window() is self.area.window() and not QApplication.activePopupWidget()):
+            # A child can ignore a press and let Qt deliver it again to the card.
+            target = self.area.childAt(self.area.mapFromGlobal(event.globalPosition().toPoint())) or obj
+            for widget in (obj, target):
+                if isinstance(widget, (QAbstractButton, QSplitterHandle)) or any(
+                        widget is root or root.isAncestorOf(widget) for root in self.keep):
+                    return False
             self.hide()
         return False
 
@@ -53,7 +60,6 @@ class ExplorePage(Page):
         self.map_btn = self.map_card.add_head(button('加入出图', 'small', self.add_map))
         self.map = MapView(draggable=True)
         self.map.clicked.connect(self.cursor_to)
-        self._outside = _OutsideClick(self.center, self.map, self.hide_cursor)
         self.map.lineMoved.connect(self._drag_line)
         self.map.plot.context_actions = self._map_menu
         self.map_card.add(self.map)
@@ -78,6 +84,10 @@ class ExplorePage(Page):
         self.spec_pins.toggled.connect(lambda v: self.s.edit_pin('t', v))
         self.spec_pins.removed.connect(lambda v: self.s.edit_pin('t', v, remove=True))
         self.spec_pins.edited.connect(lambda v: self.ask_pin('t', int(v)))
+        protected = (self.map, self.kin, self.spec, self.kin_pins, self.spec_pins)
+        self._outside = _OutsideClick(self.center, protected, self.hide_cursor)
+        self.escape = QShortcut(Qt.Key_Escape, self.center)
+        self.escape.activated.connect(self.hide_cursor)
         self.set_legends(self.legend_settings.value('legends', True, type=bool))
         lower.addWidget(self.kin_card); lower.addWidget(self.spec_card)
         content.addWidget(lower)
@@ -112,6 +122,7 @@ class ExplorePage(Page):
         grid.setVerticalSpacing(p.body.spacing())
         grid.setColumnStretch(1, 1)
         for row, (title, editor) in enumerate(((self.wl_label, self.cur_wl), (self.t_label, self.cur_t))):
+            editor.setPlaceholderText('点击二维图或输入')
             title.setBuddy(editor)
             grid.addWidget(title, row, 0)
             grid.addWidget(editor, row, 1)
@@ -125,7 +136,7 @@ class ExplorePage(Page):
         self.pin_axis = button('钉住此波长', '', lambda: self.pin('wl'))
         self.pin_t = button('钉住此延时', '', lambda: self.pin('t'))
         p.add(hbox(self.pin_axis, self.pin_t))
-        p.add(label('拖动二维图上的线可调整波长或延时，单击移动光标，空白处左拖放大，中键平移，双击还原。左键点击图例切换显隐，右键修改或移除。', 'quiet', wrap=True))
+        p.add(label('拖动二维图上的线可调整波长或延时，单击移动光标，按 Esc 或左击图外空白处隐藏。图内左拖放大，中键平移，双击还原。左键点击图例切换显隐，右键修改或移除。', 'quiet', wrap=True))
         p.add(hr())
         p.add(sec('切片'))
         self.dwl = NumberEdit('2'); self.dt = NumberEdit('5')
@@ -140,7 +151,7 @@ class ExplorePage(Page):
         p.add(label('归一化（保留符号）'))
         self.norm = Segmented(NORM, 'none'); self.norm.changed.connect(self.redraw_curves)
         p.add(self.norm)
-        p.add(label('“某点”按光标位置：动力学在光标延时处，光谱在光标波长处。', 'quiet', wrap=True))
+        self.norm_note = p.add(label('', 'quiet', wrap=True))
         p.add(label('色标'))
         self.cmode = Segmented([('auto', '自动'), ('manual', '手动')], 'auto'); self.cmode.changed.connect(self.redraw_map)
         p.add(self.cmode)
@@ -167,6 +178,8 @@ class ExplorePage(Page):
         wl, t = self.s.cursor
         if previous is None and self.ds.wl_unit != 'nm':
             self.dwl.setText('0')
+        elif previous is not None and previous.wl_unit != self.ds.wl_unit and wl is None:
+            self.dwl.setText('2' if self.ds.wl_unit == 'nm' else '0')
         elif previous is not None and previous.wl_unit != self.ds.wl_unit:
             # One displayed width for all live cuts. Convert it at the cursor. Queued
             # multi-trace figures instead convert each window independently.
@@ -237,8 +250,15 @@ class ExplorePage(Page):
         i, j = nearest(v.t, t), nearest(v.wl, wl)
         self.wl_label.setText(spectral_title(v.wl_unit))
         self.t_label.setText(f'延时 ({v.t_unit})')
-        self.cur_wl.setText(fmt(v.wl[j], 12)); self.cur_t.setText(fmt(v.t[i], 12))
-        self.cur_v_title.setText(v.signal.name); self.cur_v.setText(f'{fmt(v.z[i, j], 4)} {v.signal.unit}')
+        self.cur_wl.setText(fmt(v.wl[j], 12) if shown else '')
+        self.cur_t.setText(fmt(v.t[i], 12) if shown else '')
+        self.cur_v_title.setText(v.signal.name)
+        self.cur_v.setText(f'{fmt(v.z[i, j], 4)} {v.signal.unit}' if shown else '—')
+        if self.norm.value() == 'point':
+            prefix = '光标参考' if shown else '光标已隐藏，归一化参考'
+            self.norm_note.setText(f'{prefix} · 动力学 {fmt(t, 7)} {v.t_unit}，光谱 {fmt(wl, 7)} {v.wl_unit}')
+        else:
+            self.norm_note.setText('“某点”使用参考延时和参考光谱位置。点击二维图可调整。')
         self.kin.set_marker(t if shown else None); self.spec.set_marker(wl if shown else None)
         for b in (self.pin_axis, self.pin_t):
             b.setEnabled(shown)
@@ -370,6 +390,7 @@ class ExplorePage(Page):
         """A click outside the map: the cursor, its dashed curves and its legend entry go; the position stays."""
         if self.s.cursor_shown and self.ds is not None:
             self.s.cursor_shown = False
+            self.cur_error.hide()
             self.redraw_curves()
 
     def _map_menu(self, menu, point):

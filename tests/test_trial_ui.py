@@ -247,7 +247,7 @@ def test_cursor_hidden_until_map_click_and_hidden_by_click_elsewhere(ui):
     QTest.mouseClick(e.kin_btn, Qt.LeftButton)                   # buttons act on the cursor: it stays too
     assert w.s.cursor_shown
     where = w.s.cursor
-    QTest.mouseClick(e.kin.viewport(), Qt.LeftButton)          # anywhere else in Explore: gone, position kept
+    QTest.mouseClick(e.kin_card.title, Qt.LeftButton)         # noninteractive area
     app.processEvents()
     assert not w.s.cursor_shown and not e.map.vline.isVisible() and not dashed(e.kin)
     assert w.s.cursor == where and not e.pin_axis.isEnabled()

@@ -279,10 +279,14 @@ class PrePage(Page):
         lo = min(0.0, float(np.nanmin(y)))
         self.r_plot.setYRange(lo, 1.02); self.r_plot.setXRange(0.4, n + 0.6)
         dropped = [str(i + 1) for i in range(n) if not used[i]]
-        unmet = thr is not None and not (np.nan_to_num(corr[used], nan=-1) >= thr).any()   # see select_rounds
+        finite = np.isfinite(corr)
+        unmet = thr is not None and not (used & finite & (corr >= thr)).any()
+        unknown = int((~finite).sum())
         self.r_note.setText(f'使用 {int(used.sum())}/{n} 轮' + (f'，剔除 #{", #".join(dropped)}' if dropped else '')
                             + (f'；阈值 r ≥ {thr:g}' if thr is not None else '') +
-                            ('。没有轮次达到阈值，可能信号太弱，本次未按阈值剔除；点柱子可手动切换。' if unmet else
+                            (f'。共 {unknown} 轮无法计算相关系数' if unknown else '') +
+                            ('。无法评估所选轮次，未按阈值剔除，请检查数据。' if unmet and not finite[used].any() else
+                             '。没有轮次达到阈值，可能信号太弱，本次未按阈值剔除；点柱子可手动切换。' if unmet else
                              '。手动切换存为这份数据的覆盖；低于阈值的轮次即使手动保留也会被阈值剔除。'))
 
     def _round_click(self, ev):

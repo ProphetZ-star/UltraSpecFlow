@@ -168,23 +168,32 @@ def select_rounds(ds, rounds=None, min_correlation=None):
         raise ValueError('No round left: relax the selection')
     corr = round_correlation(ds)
     unmet = None
+    unknown = 0
     if min_correlation is not None and ds.n_rounds > 1:
-        keep = used & ~(corr < float(min_correlation))
+        finite = np.isfinite(corr)
+        keep = used & finite & (corr >= float(min_correlation))
+        unknown = int((used & ~finite).sum())
+        measurable = int((used & finite).sum())
         if keep.any():
             used = keep
         else:
-            # The threshold is there to drop an odd round. When no round reaches it the rounds are all
-            # dominated by noise (a weak signal), and dropping every round would leave nothing to look at:
-            # keep the selection and say so.
-            best = np.nanmax(corr[used]) if np.isfinite(corr[used]).any() else np.nan
+            # No measurable pass. Preserve the selection, including any manual exclusions.
+            best = np.max(corr[used & finite]) if (used & finite).any() else None
             unmet = (float(min_correlation), best)
     dropped = [r for r in range(ds.n_rounds) if not used[r]]
     corr_txt = ', '.join(f'#{r + 1}: {c:.3f}' for r, c in enumerate(corr) if np.isfinite(c))
     out = ds.with_(f'Rounds used {len(ds.data) - len(dropped)}/{ds.n_rounds}'
                    + (f', dropped {", ".join("#" + str(r + 1) for r in dropped)}' if dropped else '')
                    + (f'; correlation with median {corr_txt}' if ds.n_rounds > 1 else ''), round_used=used)
+    if unknown:
+        note = (f'轮次筛选：{measurable} 轮可计算相关系数，{unknown} 轮无法计算，{int(keep.sum())} 轮达标。'
+                + ('无法评估轮次质量，未按阈值剔除，请检查信号和缺失值。' if not measurable else ''))
+        out = out.with_(f'Round correlations: {measurable} measurable, {unknown} undefined, {int(keep.sum())} passed',
+                        meta={**out.meta, 'warnings': [*out.meta.get('warnings', []), note]})
     if unmet:
         limit, best = unmet
+        if best is None:
+            return out.with_(f'Correlation threshold {limit:g} not applied: no measurable correlations')
         out = out.with_(f'Correlation threshold {limit:g} not applied: no round reaches it (best {best:.3f}); '
                         f'the signal may be too weak',
                         meta={**out.meta, 'warnings': list(out.meta.get('warnings', [])) +
