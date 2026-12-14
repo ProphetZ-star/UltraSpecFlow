@@ -281,7 +281,7 @@ class OscillationPage(Page):
         pos = self.channel.findData(stored.get('channel'))
         if pos < 0 and self.channel.count():
             cols = np.array([self.channel.itemData(i) for i in range(self.channel.count())])
-            cursor = self.s.cursor[0]
+            cursor = self.s.cursor[0] if self.s.cursor_shown else None
             if cursor is not None and np.isfinite(cursor) and self.wl.min() <= cursor <= self.wl.max():
                 pos = int(np.argmin(abs(self.wl[cols]-cursor)))
             else:

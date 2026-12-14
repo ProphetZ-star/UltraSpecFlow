@@ -96,10 +96,10 @@ def test_legend_wrap(ui):
     for _ in range(4):
         app.processEvents()
     legend = e.spec_pins
-    assert legend.lay.count() == 5
-    assert max(legend.lay.getItemPosition(i)[0] for i in range(5)) <= 1
+    assert legend.lay.count() == 4          # four pins; no cursor entry before the map is clicked
+    assert max(legend.lay.getItemPosition(i)[0] for i in range(4)) <= 1
     assert legend.horizontalScrollBar().maximum() == 0
-    assert all(legend.lay.itemAt(i).widget().geometry().bottom() < legend.height() for i in range(5))
+    assert all(legend.lay.itemAt(i).widget().geometry().bottom() < legend.height() for i in range(4))
 
 
 def test_blank_zoom_middle_pan_and_cursor(ui):

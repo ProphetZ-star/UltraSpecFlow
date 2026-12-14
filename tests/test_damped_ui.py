@@ -10,6 +10,7 @@ def test_doas_switch_save(win, tmp_path):
     win.pages['ana'].run()
     win.wait()
     win.s.cursor = (603., 0.)
+    win.s.cursor_shown = True          # as after a click on the Explore map
     p = open_osc(win)
     assert p.wl[p.index] == 603.
     d = p.damped

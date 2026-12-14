@@ -98,21 +98,21 @@ def test_pin_legend_actions(ui):
     w.s.entry.pins.clear()
     w.s.pin('wl', 500)
     app.processEvents()
-    e.kin_pins.lay.itemAt(1).widget().toggled.emit(0)
+    e.kin_pins.lay.itemAt(0).widget().toggled.emit(0)
     app.processEvents()
     assert w.s.pins_wl[0][1] and not e.map.pin_lines
-    chip = e.kin_pins.lay.itemAt(1).widget()
+    chip = e.kin_pins.lay.itemAt(0).widget()
     assert isinstance(chip, Chip)
     # No ✎ / × buttons; a right press does not toggle the curve (the menu edits or removes it).
     assert not chip.findChildren(QToolButton)
     QTest.mouseClick(chip, Qt.RightButton)
     app.processEvents()
     assert w.s.pins_wl[0][1]
-    chip = e.kin_pins.lay.itemAt(1).widget()
+    chip = e.kin_pins.lay.itemAt(0).widget()
     QTest.mouseClick(chip, Qt.LeftButton)
     app.processEvents()
     assert not w.s.pins_wl[0][1]
-    chip = e.kin_pins.lay.itemAt(1).widget()
+    chip = e.kin_pins.lay.itemAt(0).widget()
     chip.removed.emit(chip.value)
     app.processEvents()
     assert not w.s.pins_wl
@@ -167,6 +167,7 @@ def test_pin_legend_rebuilt_in_visible_view(ui):
     w.resize(1440, 900)
     app.processEvents()
     w.s.entry.pins.clear()
+    e.cursor_to(*w.s.cursor)
     for i in range(8):
         w.s.pin('wl', 510 + i)
         w.s.pin('t', i / 2)
@@ -178,7 +179,7 @@ def test_pin_legend_rebuilt_in_visible_view(ui):
         app.processEvents()
         for legend in (e.kin_pins, e.spec_pins):
             assert legend.width() >= 80 and legend.height() >= 20
-            assert legend.lay.count() == 9
+            assert legend.lay.count() == 9      # the shown cursor and eight pins
             assert legend.lay.itemAt(8).widget().isVisible()
             assert legend.horizontalScrollBar().maximum() > 0
 
@@ -209,6 +210,7 @@ def test_figure_buttons_count_only_exportable_curves(ui):
     assert all(b.text() == '加入出图' for b in buttons)
     assert '二维图' in e.map_btn.toolTip()
     assert '3 条动力学' in e.kin_btn.toolTip() and '2 条光谱' in e.spec_btn.toolTip()
+    e.cursor_to(*w.s.cursor)                 # a click on the map shows the cursor
     w.s.edit_pin('wl', 0)
     w.s.edit_pin('t', 0)
     w.s.edit_pin('t', 1)
@@ -223,3 +225,29 @@ def test_figure_buttons_count_only_exportable_curves(ui):
     w.show_page('fit')
     fit = w.pages['fit']
     assert fit.fig_btn.text() == fit.peak.add.text() == w.pages['ana'].fig_btn.text() == '加入出图'
+
+
+def test_cursor_hidden_until_map_click_and_hidden_by_click_elsewhere(ui):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    app, w, e, _ = ui
+    w.s.entry.pins.clear(); w.s.pin('wl', 550); app.processEvents()
+    dashed = lambda p: [c for c in p.listDataItems() if c.opts['pen'].style() == Qt.DashLine]
+    # opening Explore: no cursor lines, no dashed cursor curves, no legend entry, pin buttons wait for a click
+    assert not w.s.cursor_shown and not e.map.vline.isVisible() and not e.map.hline.isVisible()
+    assert not dashed(e.kin) and not dashed(e.spec) and not e.kin.marker.isVisible()
+    assert e.kin_pins.lay.count() == 1 and not e.pin_axis.isEnabled()
+    assert all(i is not None for v, i in w.s.fit_sources('wl'))       # the fit pages are not offered the cursor
+    e.cursor_to(600., 1.)
+    assert w.s.cursor_shown and e.map.vline.isVisible() and dashed(e.kin) and dashed(e.spec)
+    assert e.kin_pins.lay.count() == 2 and e.pin_axis.isEnabled()
+    QTest.mouseClick(e.map.glw.viewport(), Qt.LeftButton)     # a press on the map keeps it
+    app.processEvents()
+    assert w.s.cursor_shown
+    QTest.mouseClick(e.kin_btn, Qt.LeftButton)                   # buttons act on the cursor: it stays too
+    assert w.s.cursor_shown
+    where = w.s.cursor
+    QTest.mouseClick(e.kin.viewport(), Qt.LeftButton)          # anywhere else in Explore: gone, position kept
+    app.processEvents()
+    assert not w.s.cursor_shown and not e.map.vline.isVisible() and not dashed(e.kin)
+    assert w.s.cursor == where and not e.pin_axis.isEnabled()

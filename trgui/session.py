@@ -168,6 +168,9 @@ class Session(QObject):
         self.fits: dict = {}           # id(entry) -> (settings, FitResult)
         self.globals: dict = {}        # id(entry) -> (settings, GlobalResult)
         self.cursor = (None, None)     # (λ, t)
+        # The position stays (pin buttons, inputs and defaults use it); Explore shows the cursor and its dashed
+        # curves only after a click on the map or a typed value, and a click elsewhere hides it again.
+        self.cursor_shown = False
         self.fit_center = None         # λ handed from Explore to Fit
         self._pool = QThreadPool.globalInstance()
         self._tasks = set()
@@ -595,9 +598,9 @@ class Session(QObject):
 
     def fit_sources(self, axis):
         """The curves Explore draws along one axis, for the fit pages: the visible pins in chip order, each with
-        its chip index (for the colour), then the cursor when it is in range and not on a pin. Processed units."""
+        its chip index (for the colour), then the cursor when it is shown, in range and not on a pin. Processed units."""
         out = [(value, i) for i, (pin, value, valid) in enumerate(self.pin_rows(axis)) if valid and not pin['hidden']]
-        cursor = self.cursor[0 if axis == 'wl' else 1]
+        cursor = self.cursor[0 if axis == 'wl' else 1] if self.cursor_shown else None
         if cursor is not None and self.entry is not None:
             ds = self.processed()
             grid = ds.wl if axis == 'wl' else ds.t

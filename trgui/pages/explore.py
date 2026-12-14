@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import numpy as np
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QEvent, QObject, QSettings, Qt
+from PySide6.QtWidgets import QAbstractButton, QApplication
 from PySide6.QtWidgets import QGridLayout, QLineEdit, QSplitter, QVBoxLayout, QWidget
 
 from trcore.export import recommended_preset
@@ -16,6 +17,23 @@ from ..widgets import NumberEdit, concise, preset_title, Card, PinLegend, Segmen
 from .base import Page, Switch
 
 NORM = [('none', '无'), ('peak', '峰 |Z|'), ('point', '某点'), ('area', '∫|Z|')]
+
+
+class _OutsideClick(QObject):
+    """Calls `hide` for a mouse press anywhere in `area` except inside `keep` (the map) and on buttons, which
+    act on the cursor (去拟合 takes it to the fit page) and must still find it when they are released."""
+
+    def __init__(self, area, keep, hide):
+        super().__init__(area)          # lives and dies with the area
+        self.area, self.keep, self.hide = area, keep, hide
+        QApplication.instance().installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        if (event.type() == QEvent.MouseButtonPress and isinstance(obj, QWidget) and self.area.isVisible()
+                and (obj is self.area or self.area.isAncestorOf(obj))
+                and not (obj is self.keep or self.keep.isAncestorOf(obj)) and not isinstance(obj, QAbstractButton)):
+            self.hide()
+        return False
 
 
 class ExplorePage(Page):
@@ -35,6 +53,7 @@ class ExplorePage(Page):
         self.map_btn = self.map_card.add_head(button('加入出图', 'small', self.add_map))
         self.map = MapView(draggable=True)
         self.map.clicked.connect(self.cursor_to)
+        self._outside = _OutsideClick(self.center, self.map, self.hide_cursor)
         self.map.lineMoved.connect(self._drag_line)
         self.map.plot.context_actions = self._map_menu
         self.map_card.add(self.map)
@@ -104,7 +123,8 @@ class ExplorePage(Page):
         self.cur_v_title, self.cur_v = label('值'), label('')
         p.add(hbox(self.cur_v_title, None, self.cur_v))
         self.pin_axis = button('钉住此波长', '', lambda: self.pin('wl'))
-        p.add(hbox(self.pin_axis, button('钉住此延时', '', lambda: self.pin('t'))))
+        self.pin_t = button('钉住此延时', '', lambda: self.pin('t'))
+        p.add(hbox(self.pin_axis, self.pin_t))
         p.add(label('拖动二维图上的线可调整波长或延时，单击移动光标，空白处左拖放大，中键平移，双击还原。左键点击图例切换显隐，右键修改或移除。', 'quiet', wrap=True))
         p.add(hr())
         p.add(sec('切片'))
@@ -142,6 +162,7 @@ class ExplorePage(Page):
         self.view = self.ds.aligned()
         if self._entry_seen is not self.s.entry:
             self._entry_seen = self.s.entry
+            self.s.cursor_shown = False         # new data: no cursor until the map is clicked
             self._default_pins()
         wl, t = self.s.cursor
         if previous is None and self.ds.wl_unit != 'nm':
@@ -210,14 +231,18 @@ class ExplorePage(Page):
 
     def _cursor_ui(self):
         wl, t = self.s.cursor
-        self.map.set_cursor(wl, t)
+        shown = self.s.cursor_shown
+        self.map.set_cursor(wl if shown else None, t)
         v = self.view
         i, j = nearest(v.t, t), nearest(v.wl, wl)
         self.wl_label.setText(spectral_title(v.wl_unit))
         self.t_label.setText(f'延时 ({v.t_unit})')
         self.cur_wl.setText(fmt(v.wl[j], 12)); self.cur_t.setText(fmt(v.t[i], 12))
         self.cur_v_title.setText(v.signal.name); self.cur_v.setText(f'{fmt(v.z[i, j], 4)} {v.signal.unit}')
-        self.kin.set_marker(t); self.spec.set_marker(wl)
+        self.kin.set_marker(t if shown else None); self.spec.set_marker(wl if shown else None)
+        for b in (self.pin_axis, self.pin_t):
+            b.setEnabled(shown)
+            b.setToolTip('' if shown else '先在二维图上点一个位置；也可以右键二维图直接钉住')
 
     def _widths(self):
         try:
@@ -267,8 +292,9 @@ class ExplorePage(Page):
         # The scene must keep the original drag target until mouse release.
         if preview is None:
             self.map.set_pins(rows['wl'], rows['t'])
-            self.kin_pins.set_pins(rows['wl'], unit, style.PIN_COLORS, wl_c)
-            self.spec_pins.set_pins(rows['t'], self.ds.t_unit, style.PIN_COLORS, t_c)
+            shown = self.s.cursor_shown
+            self.kin_pins.set_pins(rows['wl'], unit, style.PIN_COLORS, wl_c if shown else None)
+            self.spec_pins.set_pins(rows['t'], self.ds.t_unit, style.PIN_COLORS, t_c if shown else None)
         else:
             axis, index, value = preview
             if index >= 0:
@@ -287,14 +313,16 @@ class ExplorePage(Page):
             if valid and not pin['hidden']:
                 k = kinetics(self.ds, w, dwl)
                 self.kin.line(k['t'], norm(k['t'], k['y'], t_c), style.PIN_COLORS[i % len(style.PIN_COLORS)], 1.5)
-        k = kinetics(self.ds, wl_c, dwl)
-        self.kin.line(k['t'], norm(k['t'], k['y'], t_c), style.TEXT, 1.0, dash=True)
+        if self.s.cursor_shown:
+            k = kinetics(self.ds, wl_c, dwl)
+            self.kin.line(k['t'], norm(k['t'], k['y'], t_c), style.TEXT, 1.0, dash=True)
         for i, (pin, t, valid) in enumerate(rows['t']):
             if valid and not pin['hidden']:
                 sp = spectrum(self.ds, t, dt)
                 self.spec.line(sp['wl'], norm(sp['wl'], sp['y'], wl_c), style.PIN_COLORS[i % len(style.PIN_COLORS)], 1.5)
-        sp = spectrum(self.ds, t_c, dt)
-        self.spec.line(sp['wl'], norm(sp['wl'], sp['y'], wl_c), style.TEXT, 1.0, dash=True)
+        if self.s.cursor_shown:
+            sp = spectrum(self.ds, t_c, dt)
+            self.spec.line(sp['wl'], norm(sp['wl'], sp['y'], wl_c), style.TEXT, 1.0, dash=True)
         ylab = self.ds.signal.label if mode == 'none' else f'{self.ds.signal.name}（归一化）'
         self.kin.getPlotItem().getAxis('left').setLabel(ylab); self.spec.getPlotItem().getAxis('left').setLabel(ylab)
         self.kin.getPlotItem().getAxis('bottom').setLabel(f'延时 ({self.ds.t_unit})')
@@ -335,7 +363,14 @@ class ExplorePage(Page):
     def cursor_to(self, wl, t):
         self.cur_error.hide()
         self.s.cursor = self._snap(wl, t)
+        self.s.cursor_shown = True
         self.redraw_curves()
+
+    def hide_cursor(self):
+        """A click outside the map: the cursor, its dashed curves and its legend entry go; the position stays."""
+        if self.s.cursor_shown and self.ds is not None:
+            self.s.cursor_shown = False
+            self.redraw_curves()
 
     def _map_menu(self, menu, point):
         if self.ds is None:
@@ -391,7 +426,7 @@ class ExplorePage(Page):
         fit.stale = True
         self.win.show_page('fit')
         peak = fit.peak
-        if peak.entry is self.s.entry:
+        if peak.entry is self.s.entry and self.s.cursor_shown:
             peak.loading = True
             try:
                 peak.delay.setText(str(float(self.s.cursor[1])))
@@ -402,7 +437,8 @@ class ExplorePage(Page):
                 peak.edited()
 
     def to_fit(self):
-        self.s.fit_center = (self.s.cursor[0], self._widths()[0])
+        # The shown cursor goes to the fit page; without one the fit page keeps its own position.
+        self.s.fit_center = (self.s.cursor[0], self._widths()[0]) if self.s.cursor_shown else None
         self.win.pages['fit'].stale = True
         self.win.show_page('fit')
 
@@ -412,11 +448,15 @@ class ExplorePage(Page):
     def _export_values(self, axis):
         pins = self.s.pins_wl if axis == 'wl' else self.s.pins_t
         values = [v for v, hidden in pins if not hidden]
-        return (values, False) if values else ([self.s.cursor[0 if axis == 'wl' else 1]], True)
+        if values or not self.s.cursor_shown:
+            return values, False
+        return [self.s.cursor[0 if axis == 'wl' else 1]], True
 
     def add_kinetics(self):
         dwl, _ = self._widths()
         wls, _ = self._export_values('wl')
+        if not wls:
+            self.s.message.emit('没有可见的钉点或光标：先在二维图上点一个位置或钉住波长'); return
         mode = self.norm.value()
         self.s.add_figure('kinetics', dict(wavelengths=wls, half_width=dwl, normalize=mode,
                                            norm_at=self.s.cursor[1] if mode == 'point' else None),
@@ -425,6 +465,8 @@ class ExplorePage(Page):
     def add_spectra(self):
         _, dt = self._widths()
         ts, _ = self._export_values('t')
+        if not ts:
+            self.s.message.emit('没有可见的钉点或光标：先在二维图上点一个位置或钉住延时'); return
         mode = self.norm.value()
         self.s.add_figure('spectra', dict(delays=ts, rel_width=dt, normalize=mode,
                                           norm_at=self.s.cursor[0] if mode == 'point' else None),
