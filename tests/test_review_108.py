@@ -118,6 +118,11 @@ def test_cursor_legend_and_plot_gestures(ui, tmp_path):
         QTest.mouseMove(viewport, center+QPoint(40, 20))
         QTest.mouseRelease(viewport, Qt.LeftButton, pos=center+QPoint(40, 20))
         assert w.s.cursor_shown and len(plot.listDataItems()) == 2
+        QTest.mouseClick(viewport, Qt.LeftButton, pos=center)       # a click that does not move hides it
+        app.processEvents()
+        assert not w.s.cursor_shown and len(plot.listDataItems()) == 1
+        e.cursor_to(600, 1)
+        app.processEvents()
 
 
 def test_hidden_normalization_reference(ui):
@@ -133,3 +138,11 @@ def test_hidden_normalization_reference(ui):
     assert e.cur_v.text() == '—' and not e.cur_wl.text()
     e.add_kinetics()
     assert w.s.project.figures[-1]['params']['norm_at'] == 1
+
+
+def test_empty_cursor_box_left_without_typing_is_not_an_error(ui):
+    app, w, e, _ = ui
+    assert not w.s.cursor_shown and e.cur_wl.text() == ''
+    for box in (e.cur_wl, e.cur_t):
+        box.editingFinished.emit()
+    assert e.cur_error.isHidden() and not w.s.cursor_shown

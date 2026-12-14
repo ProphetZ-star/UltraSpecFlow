@@ -21,25 +21,44 @@ NORM = [('none', '无'), ('peak', '峰 |Z|'), ('point', '某点'), ('area', '∫
 
 
 class _OutsideClick(QObject):
-    """Dismiss on a blank-area left click, never during a plot or legend gesture."""
+    """Dismiss the cursor on a left click outside the map. On blank areas the press does it; inside the curve
+    plots only a click that does not move (a drag zooms, a right click opens the menu, and those keep it).
+    The map, the legends, buttons and splitter handles never dismiss it."""
 
-    def __init__(self, area, keep, hide):
+    def __init__(self, area, keep, plots, hide):
         super().__init__(area)          # lives and dies with the area
-        self.area, self.keep, self.hide = area, keep, hide
+        self.area, self.keep, self.plots, self.hide = area, keep, plots, hide
+        self._press = None              # global position of a left press inside a curve plot
         QApplication.instance().installEventFilter(self)
 
+    @staticmethod
+    def _under(widget, roots):
+        return any(widget is root or root.isAncestorOf(widget) for root in roots)
+
     def eventFilter(self, obj, event):
-        if (event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton
-                and isinstance(obj, QWidget) and self.area.isVisible()
-                and (obj is self.area or self.area.isAncestorOf(obj))
-                and obj.window() is self.area.window() and not QApplication.activePopupWidget()):
-            # A child can ignore a press and let Qt deliver it again to the card.
-            target = self.area.childAt(self.area.mapFromGlobal(event.globalPosition().toPoint())) or obj
-            for widget in (obj, target):
-                if isinstance(widget, (QAbstractButton, QSplitterHandle)) or any(
-                        widget is root or root.isAncestorOf(widget) for root in self.keep):
-                    return False
-            self.hide()
+        kind = event.type()
+        if (kind not in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick)
+                or event.button() != Qt.LeftButton or not isinstance(obj, QWidget) or not self.area.isVisible()
+                or not (obj is self.area or self.area.isAncestorOf(obj)) or obj.window() is not self.area.window()):
+            return False
+        at = event.globalPosition().toPoint()
+        if kind == QEvent.MouseButtonRelease:
+            press, self._press = self._press, None
+            if press is not None and (at - press).manhattanLength() < QApplication.startDragDistance():
+                self.hide()
+            return False
+        self._press = None
+        if kind == QEvent.MouseButtonDblClick or QApplication.activePopupWidget():
+            return False
+        # A child can ignore a press and let Qt deliver it again to the card.
+        target = self.area.childAt(self.area.mapFromGlobal(at)) or obj
+        for widget in (obj, target):
+            if isinstance(widget, (QAbstractButton, QSplitterHandle)) or self._under(widget, self.keep):
+                return False
+        if self._under(obj, self.plots) or self._under(target, self.plots):
+            self._press = at            # decided on release: a drag is a zoom, not a dismissal
+            return False
+        self.hide()
         return False
 
 
@@ -84,8 +103,8 @@ class ExplorePage(Page):
         self.spec_pins.toggled.connect(lambda v: self.s.edit_pin('t', v))
         self.spec_pins.removed.connect(lambda v: self.s.edit_pin('t', v, remove=True))
         self.spec_pins.edited.connect(lambda v: self.ask_pin('t', int(v)))
-        protected = (self.map, self.kin, self.spec, self.kin_pins, self.spec_pins)
-        self._outside = _OutsideClick(self.center, protected, self.hide_cursor)
+        self._outside = _OutsideClick(self.center, (self.map, self.kin_pins, self.spec_pins),
+                                      (self.kin, self.spec), self.hide_cursor)
         self.escape = QShortcut(Qt.Key_Escape, self.center)
         self.escape.activated.connect(self.hide_cursor)
         self.set_legends(self.legend_settings.value('legends', True, type=bool))
@@ -136,7 +155,7 @@ class ExplorePage(Page):
         self.pin_axis = button('钉住此波长', '', lambda: self.pin('wl'))
         self.pin_t = button('钉住此延时', '', lambda: self.pin('t'))
         p.add(hbox(self.pin_axis, self.pin_t))
-        p.add(label('拖动二维图上的线可调整波长或延时，单击移动光标，按 Esc 或左击图外空白处隐藏。图内左拖放大，中键平移，双击还原。左键点击图例切换显隐，右键修改或移除。', 'quiet', wrap=True))
+        p.add(label('拖动二维图上的线可调整波长或延时，单击移动光标；按 Esc，或在二维图以外单击（含下方曲线图，拖动除外）隐藏。图内左拖放大，中键平移，双击还原。左键点击图例切换显隐，右键修改或移除。', 'quiet', wrap=True))
         p.add(hr())
         p.add(sec('切片'))
         self.dwl = NumberEdit('2'); self.dt = NumberEdit('5')
@@ -367,6 +386,9 @@ class ExplorePage(Page):
             return
         grid, unit, field = ((self.view.wl, self.view.wl_unit, self.cur_wl),
                              (self.view.t, self.view.t_unit, self.cur_t))[axis]
+        if not field.text().strip():        # left empty (the hidden cursor shows none): nothing to do
+            self.cur_error.hide()
+            return
         try:
             value = parse_float(field.text())
             if not np.isfinite(value) or not grid.min() <= value <= grid.max():
