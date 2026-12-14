@@ -23,6 +23,8 @@ _RULES = [
      lambda m: f"已用{('数据自带的响应' if m[1] == 'stored with the data' else m[1].removeprefix('from '))}校正强度，{m[2]} 个像素缺少有效响应或未超过峰值的 {m[3]} 倍，已置为 NaN"),
     (r"Rounds used (\d+)/(\d+)(?:, dropped ([^;]+))?(?:; correlation with median (.*))?",
      lambda m: f"采用 {m[1]}/{m[2]} 轮" + (f"，剔除 {m[3]}" if m[3] else "") + (f"；各轮与中位数的相关系数 {m[4]}" if m[4] else "")),
+    (r"Correlation threshold (.+) not applied: no round reaches it \(best (.+)\); the signal may be too weak",
+     r"没有轮次与中位数的相关系数达到 \1（最高 \2），可能信号太弱；本次未按相关系数剔除轮次"),
     (r"Despike: (\d+) point\(s\) replaced by the running median \(window (.+), (.+) σ\)", r"去尖峰，用滑动中位数替换 \1 个点（窗口 \2，阈值 \3 σ）"),
     (r"Masked (\d+) column\(s\) in (.*)", r"已屏蔽 \1 列，范围 \2"),
     (r"Cropped to (\d+) delays × (\d+) columns(?:; (\d+) point\(s\) per round outside the physical time range set to NaN)?",

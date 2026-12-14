@@ -164,16 +164,33 @@ def select_rounds(ds, rounds=None, min_correlation=None):
     used = np.ones(ds.n_rounds, bool)
     if rounds is not None:
         used = np.isin(np.arange(ds.n_rounds), list(rounds))
-    corr = round_correlation(ds)
-    if min_correlation is not None and ds.n_rounds > 1:
-        used &= ~(corr < float(min_correlation))
     if not used.any():
         raise ValueError('No round left: relax the selection')
+    corr = round_correlation(ds)
+    unmet = None
+    if min_correlation is not None and ds.n_rounds > 1:
+        keep = used & ~(corr < float(min_correlation))
+        if keep.any():
+            used = keep
+        else:
+            # The threshold is there to drop an odd round. When no round reaches it the rounds are all
+            # dominated by noise (a weak signal), and dropping every round would leave nothing to look at:
+            # keep the selection and say so.
+            best = np.nanmax(corr[used]) if np.isfinite(corr[used]).any() else np.nan
+            unmet = (float(min_correlation), best)
     dropped = [r for r in range(ds.n_rounds) if not used[r]]
     corr_txt = ', '.join(f'#{r + 1}: {c:.3f}' for r, c in enumerate(corr) if np.isfinite(c))
-    return ds.with_(f'Rounds used {len(ds.data) - len(dropped)}/{ds.n_rounds}'
-                    + (f', dropped {", ".join("#" + str(r + 1) for r in dropped)}' if dropped else '')
-                    + (f'; correlation with median {corr_txt}' if ds.n_rounds > 1 else ''), round_used=used)
+    out = ds.with_(f'Rounds used {len(ds.data) - len(dropped)}/{ds.n_rounds}'
+                   + (f', dropped {", ".join("#" + str(r + 1) for r in dropped)}' if dropped else '')
+                   + (f'; correlation with median {corr_txt}' if ds.n_rounds > 1 else ''), round_used=used)
+    if unmet:
+        limit, best = unmet
+        out = out.with_(f'Correlation threshold {limit:g} not applied: no round reaches it (best {best:.3f}); '
+                        f'the signal may be too weak',
+                        meta={**out.meta, 'warnings': list(out.meta.get('warnings', [])) +
+                              [f'轮次筛选：没有轮次的相关系数达到 {limit:g}（最高 {best:.3f}），可能信号太弱；'
+                               f'本次未按相关系数剔除轮次']})
+    return out
 
 
 WEIGHTINGS = ('frames', 'rounds')

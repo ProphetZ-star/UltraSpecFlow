@@ -161,6 +161,20 @@ def test_round_correlation_flags_bad_round():
     assert sel.rounds_in_use == [0, 1, 3]
 
 
+def test_round_threshold_no_round_reaches_keeps_all():
+    """Noise-dominated rounds (a weak signal) all fall under the threshold: keep them and say so."""
+    from trgui.log_text import log_text
+    ds = _synthetic(nr=3, noise=0.01)
+    noise = ds.with_(data=np.random.default_rng(2).normal(0, 1, ds.data.shape))
+    sel = STEPS['select_rounds'].func(noise, min_correlation=0.95)
+    assert sel.rounds_in_use == [0, 1, 2]
+    assert sel.meta['warnings'] and '可能信号太弱' in log_text(sel.log[-1])
+    sel = STEPS['select_rounds'].func(noise, rounds=[0, 2], min_correlation=0.95)    # the explicit choice stays
+    assert sel.rounds_in_use == [0, 2]
+    with pytest.raises(ValueError):
+        STEPS['select_rounds'].func(noise, rounds=[5])
+
+
 # ---- fits -------------------------------------------------------------------------------------------------
 
 def test_fit_recovers_biexponential():
