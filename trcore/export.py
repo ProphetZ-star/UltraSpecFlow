@@ -27,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 import numpy as np
@@ -242,6 +243,9 @@ def spectra(ds: Dataset, delays, out_dir, name: str | None = None, rel_width: fl
     return FigureJob('spectra_lines', files, opts, name, '光谱叠加', ds.name), dict(rows_dropped=dropped, normalize=mode)
 
 
+LOG_SEGMENT_MIN_POINTS = 3      # delays after the 2 ps split that linlog_kinetics needs; fewer → linear axis
+
+
 def kinetics_table(ds: Dataset, wavelengths, out_dir, name: str | None = None, half_width: float = 2.0,
                    preset: str | None = None, time_unit: str | None = None, normalize='none',
                    norm_at: float | None = None, half_widths=None, **preset_options) -> tuple[FigureJob, dict]:
@@ -259,11 +263,22 @@ def kinetics_table(ds: Dataset, wavelengths, out_dir, name: str | None = None, h
         raise ValueError('Expected one half-width per spectral window')
     traces = [_normalize(ds.t, kinetics(ds, w, h)['y'], mode, norm_at)[0]
               for w, h in zip(wavelengths, widths)]
-    table, dropped = _finite_rows(np.column_stack([ds.t / f] + traces))
-    header = [f'Delay ({tu})'] + [f'{_num(w)} {ds.wl_unit}' for w in wavelengths]
-    path = _write(Path(out_dir) / f'{name}.csv', header, table)
+    labels = [f'{_num(w)} {ds.wl_unit}' for w in wavelengths]
     opts = dict(xtitle=titles['t'],
                 ytitle=titles['signal'] if mode == 'none' else f'Norm. {titles["signal"].split(" (")[0]}')
+    if preset == 'linlog_kinetics' and np.count_nonzero(ds.t / f > 2.0 / f) < LOG_SEGMENT_MIN_POINTS:
+        # The delays end at the split (e.g. −2…2 ps): the log segment would be empty (NatureStyle divides by
+        # its zero width). Draw a linear time axis instead, one file per wavelength (the curve label).
+        files, dropped = [], 0
+        for label, y in zip(labels, traces):
+            table, n = _finite_rows(np.column_stack([ds.t / f, y])); dropped += n
+            files.append(_write(Path(out_dir) / name / f'{label}.csv', [titles['t'], opts['ytitle']], table))
+        opts.update(normalize=False, **{k: v for k, v in preset_options.items() if k in ('colors', 'key_corner')})
+        return (FigureJob('spectra_lines', files, opts, name, '动力学', ds.name),
+                dict(rows_dropped=dropped, normalize=mode, time_axis='linear'))
+    table, dropped = _finite_rows(np.column_stack([ds.t / f] + traces))
+    header = [f'Delay ({tu})'] + labels
+    path = _write(Path(out_dir) / f'{name}.csv', header, table)
     if preset == 'linlog_kinetics' and f != 1:
         opts.update(split=2.0 / f, t_lo=-1.0 / f)
     opts.update(preset_options)
@@ -396,11 +411,35 @@ def write_jobs(jobs: list[FigureJob], path) -> Path:
 
 
 FIGURE_FILES = ('.opju', '.png', '.pdf')
+MOVE_WAIT = 20.0        # s: an Origin instance that has just saved a figure may still be closing
 
 
-def run_jobs(jobs: list[FigureJob], out_dir, plotting: Plotting | None = None, workers: int | None = None,
+def _move(path: Path, target: Path, wait: float = MOVE_WAIT) -> None:
+    """Move a finished figure, waiting while the Origin that saved it is still closing (Windows keeps the file
+    locked until then). Raises a readable PermissionError if it is still in use after `wait` seconds."""
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            if path.drive == target.drive:
+                os.replace(path, target)
+            else:
+                shutil.move(str(path), str(target))
+            return
+        except PermissionError as exc:
+            if time.monotonic() >= deadline:
+                busy = target if target.exists() else path
+                raise PermissionError(f'{busy.name} 正被其他程序占用（多半是打开着它的 Origin），'
+                                      f'关掉它后再出图：{busy}') from exc
+            time.sleep(0.25)
+
+
+def run_jobs(jobs: list[FigureJob], out_dir, plotting: Plotting | None = None, workers: int | None = 1,
              timeout: float | None = None) -> dict:
     """Draw the jobs with NatureStyle (Origin). Returns dict(ok, failed, run_dir, log, files). Blocks until done.
+
+    workers: how many new Origin instances of their own draw the batch (default 1). They never touch an Origin
+    the user has open; None uses the regular MCP connection, which takes over an open Origin and leaves the
+    last figure's project open in it.
 
     NatureStyle works in a temporary folder (jobs.json, its run folder, _work, batch_log.csv); only the finished
     figures (.opju, .png, .pdf) are moved to out_dir, replacing earlier versions of the same name."""
@@ -429,7 +468,7 @@ def run_jobs(jobs: list[FigureJob], out_dir, plotting: Plotting | None = None, w
         for path in sorted(run_dir.glob('*')) if run_dir.is_dir() else []:
             if path.suffix.lower() in FIGURE_FILES:
                 target = out_dir / path.name
-                os.replace(path, target) if path.drive == target.drive else shutil.move(str(path), str(target))
+                _move(path, target)
                 result['files'].append(str(target))
         log = run_dir / 'batch_log.csv'
         if result.get('failed') and log.is_file():

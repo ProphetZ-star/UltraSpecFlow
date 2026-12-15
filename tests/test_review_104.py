@@ -117,6 +117,7 @@ def test_figures_folder_keeps_only_figures(tmp_path, monkeypatch):
     out = tmp_path / 'out'
 
     def fake_run(cmd, **kw):
+        assert cmd[5:] == ['1']                 # a new Origin instance of its own, never the user's open Origin
         work = __import__('pathlib').Path(cmd[4])
         run = work / 'run-abc'; (run / '_work').mkdir(parents=True)
         for ext in ('.opju', '.png', '.pdf'):
@@ -199,3 +200,22 @@ def test_fresh_fit_pages_start_from_the_first_visible_pin(win):
     assert fit.settings()['center'] == float(ds.wl[25]) and fit.source.currentIndex() == 0
     fit.mode.setValue('peaks'); fit.refresh(); wait()
     assert fit.peak.settings()['delay'] == float(ds.t[5]) and fit.peak.source.currentIndex() == 0
+
+
+def test_figure_move_waits_for_origin_to_let_go(tmp_path, monkeypatch):
+    src, dst = tmp_path / 'fig.opju', tmp_path / 'out' / 'fig.opju'
+    src.write_text('x'); dst.parent.mkdir()
+    real, calls = export.os.replace, []
+
+    def busy(a, b):
+        calls.append(1)
+        if len(calls) < 3:
+            raise PermissionError(32, 'in use')
+        real(a, b)
+    monkeypatch.setattr(export.os, 'replace', busy)
+    export._move(src, dst, wait=5)
+    assert dst.read_text() == 'x' and len(calls) == 3
+    (tmp_path / 'g.opju').write_text('y')
+    monkeypatch.setattr(export.os, 'replace', lambda a, b: (_ for _ in ()).throw(PermissionError(32, 'in use')))
+    with pytest.raises(PermissionError, match='g.opju.*占用'):
+        export._move(tmp_path / 'g.opju', tmp_path / 'out' / 'g.opju', wait=0.3)

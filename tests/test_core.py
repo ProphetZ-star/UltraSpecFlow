@@ -245,6 +245,21 @@ def test_exports_have_no_empty_cells(tmp_path):
     assert head[0] == 'Wavelength (nm)' and head[1].endswith('ps')
 
 
+
+def test_kinetics_ending_at_the_split_use_a_linear_time_axis(tmp_path):
+    """Delays −2…2 ps leave the 2 ps lin-log split no log segment (NatureStyle divided by zero): the export
+    switches to a linear time axis, one curve file per wavelength named by it."""
+    ds = _synthetic()
+    short = ds.with_(t=ds.t[ds.t <= 2.0], data=ds.data[:, ds.t <= 2.0])
+    job, info = export.kinetics_table(short, [520, 600], tmp_path, name='k')
+    assert job.preset == 'spectra_lines' and info['time_axis'] == 'linear'
+    assert [Path(f).stem for f in job.files] == ['520 nm', '600 nm']
+    rows = list(csv.reader(open(job.files[1], encoding='utf-8')))
+    assert rows[0] == ['Time delay (ps)', job.options['ytitle']] and float(rows[1][0]) == -2.0
+    assert job.options['xtitle'] == 'Time delay (ps)' and 'split' not in job.options
+    long, _ = export.kinetics_table(ds, [520, 600], tmp_path, name='k2')
+    assert long.preset == 'linlog_kinetics' and len(long.files) == 1
+
 @needs_kerr
 def test_project_roundtrip(tmp_path):
     p = Project()
