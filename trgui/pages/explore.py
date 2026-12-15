@@ -5,7 +5,7 @@ import numpy as np
 from PySide6.QtCore import QEvent, QObject, QSettings, Qt
 from PySide6.QtGui import QShortcut
 from PySide6.QtWidgets import QAbstractButton, QApplication, QSplitterHandle
-from PySide6.QtWidgets import QGridLayout, QLineEdit, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QGridLayout, QLineEdit, QSplitter, QVBoxLayout, QWidget
 
 from trcore.export import recommended_preset
 from trcore.model import nearest
@@ -68,6 +68,7 @@ class ExplorePage(Page):
     def __init__(self, session, window):
         super().__init__(session, window)
         self.ds = None
+        self.round_view = None          # None: the mean of the rounds in use; r: round r alone (Explore only)
         self._entry_seen = None
         outer = QVBoxLayout(self.center); outer.setContentsMargins(4, 8, 4, 8)
         content = QSplitter(Qt.Vertical); content.setChildrenCollapsible(False); content.setHandleWidth(8)
@@ -130,6 +131,16 @@ class ExplorePage(Page):
 
     def _build_panel(self):
         p = self.panel
+        # Which rounds the views show. Only for data with several rounds; only Explore changes.
+        self.round_section = QWidget()
+        rl = QVBoxLayout(self.round_section); rl.setContentsMargins(0, 0, 0, 0); rl.setSpacing(p.body.spacing())
+        rl.addWidget(sec('轮次'))
+        self.round_pick = QComboBox()
+        self.round_pick.currentIndexChanged.connect(self._pick_round)
+        rl.addWidget(self.round_pick)
+        rl.addWidget(label('单独查看某一轮只改变探索页的显示；拟合、分析和出图仍用各轮平均。', 'quiet', wrap=True))
+        rl.addWidget(hr())
+        p.add(self.round_section)
         p.add(sec('光标'))
         self.cur_wl, self.cur_t = NumberEdit(), NumberEdit()
         self.wl_label, self.t_label = label('光谱轴'), label('延时')
@@ -188,9 +199,14 @@ class ExplorePage(Page):
         if not has:
             return
         previous = self.ds
-        self.ds = self.s.processed()
+        switched = self._entry_seen is not self.s.entry
+        if switched:
+            self.round_view = None              # new data opens on the mean
+        full = self.s.processed()
+        self._fill_rounds(full)
+        self.ds = self._one_round(full)
         self.view = self.ds.aligned()
-        if self._entry_seen is not self.s.entry:
+        if switched:
             self._entry_seen = self.s.entry
             self.s.cursor_shown = False         # new data: no cursor until the map is clicked
             self._default_pins()
@@ -223,6 +239,37 @@ class ExplorePage(Page):
         self.map_btn.setToolTip('二维图 · ' + ('顺序色标' if self.ds.kind == 'TRPL' else '发散色标'))
         self.redraw()
 
+    def _fill_rounds(self, full):
+        n = full.n_rounds
+        self.round_section.setVisible(n >= 2)
+        if self.round_view is not None and self.round_view >= n:
+            self.round_view = None
+        used = full.round_used
+        items = [(f'平均（{int(used.sum())}/{n} 轮）', None)]
+        items += [(f'第 {r + 1} 轮' + ('' if used[r] else '（已剔除，不参与平均）'), r) for r in range(n)]
+        self.round_pick.blockSignals(True)
+        self.round_pick.clear()
+        for text, r in items:
+            self.round_pick.addItem(text, r)
+        self.round_pick.setCurrentIndex(0 if self.round_view is None else self.round_view + 1)
+        self.round_pick.blockSignals(False)
+
+    def _one_round(self, full):
+        """The processed data as Explore shows it: all rounds in use, or only the chosen one (also a dropped one)."""
+        if self.round_view is None:
+            return full
+        used = np.zeros(full.n_rounds, bool)
+        used[self.round_view] = True
+        return full.with_(round_used=used)
+
+    def _round_suffix(self):
+        return '' if self.round_view is None else f' · 第 {self.round_view + 1} 轮'
+
+    def _pick_round(self, index):
+        self.round_view = self.round_pick.itemData(index)
+        if self.s.entry is not None:
+            self.refresh()
+
     def _default_pins(self):
         if self.s.entry.pins:
             return
@@ -253,7 +300,8 @@ class ExplorePage(Page):
     def redraw_map(self, *_):
         if self.ds is None:
             return
-        self.map_card.setTitle(f'二维图 · {self.view.signal.label}' + (' · 已按 t₀(λ) 对齐' if self.ds.has_shift else ''))
+        self.map_card.setTitle(f'二维图 · {self.view.signal.label}' + (' · 已按 t₀(λ) 对齐' if self.ds.has_shift else '')
+                               + self._round_suffix())
         self.map.set_data(self.view, self.levels())
         if self.cmode.value() == 'auto':
             lv = self.map.image.getLevels()
@@ -373,6 +421,13 @@ class ExplorePage(Page):
             values, cursor = self._export_values(axis)
             source = '当前光标' if cursor else '可见钉点'
             btn.setToolTip(f'{len(values)} 条{name} · {source} · {preset_title(recommended_preset(what, self.ds.kind))}')
+        self.kin_card.setTitle('动力学' + self._round_suffix())
+        self.spec_card.setTitle('光谱' + self._round_suffix())
+        single = self.round_view is not None
+        for btn in (self.map_btn, self.kin_btn, self.spec_btn):
+            btn.setEnabled(not single)          # figures are made from the mean of the rounds
+            if single:
+                btn.setToolTip('出图使用各轮平均：先把「轮次」切回「平均」再加入')
         if problems:
             self.s.message.emit('归一化：' + problems[0])
         self._cursor_ui()
