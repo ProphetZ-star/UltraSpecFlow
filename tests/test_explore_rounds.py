@@ -37,3 +37,17 @@ def test_explore_shows_a_single_round(ui, monkeypatch):
 def test_single_round_data_has_no_round_choice(ui):
     app, w, e, _ = ui
     assert w.s.processed().n_rounds == 1 and not e.round_section.isVisible()
+
+
+def test_map_resample_with_falling_unevenly_spaced_wavelengths():
+    """Kerr spectrometers store pixels from long to short wavelength with uneven spacing; the map must not
+    come out flat."""
+    from trgui.plotting import TimeScale, resample
+    t = np.linspace(-2, 20, 30)
+    wl = 590 + 130 * np.linspace(0, 1, 200) ** 1.3        # uneven spacing
+    z = np.exp(-((wl - 630) / 8) ** 2)[None, :] * np.ones((len(t), 1))
+    img_up, rect_up = resample(t, wl, z, TimeScale('linear'))
+    img_down, rect_down = resample(t, wl[::-1], z[:, ::-1], TimeScale('linear'))
+    assert np.isfinite(img_down).all() and np.nanmax(img_down) > 0.9
+    np.testing.assert_allclose(img_down, img_up)
+    assert rect_down == rect_up and rect_down.width() > 0

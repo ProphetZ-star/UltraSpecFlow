@@ -165,6 +165,10 @@ def auto_levels(z, kind):
 
 def resample(t, wl, z, scale: TimeScale, nrows=360):
     """Display grid: rows evenly spaced in scale.fwd(t), columns evenly spaced in wl. Returns img, rect."""
+    if len(wl) > 1 and np.any(np.diff(wl) < 0):
+        # Spectrometers can store pixels from long to short wavelength; the grid and np.interp need them rising.
+        order = np.argsort(wl, kind='stable')
+        wl, z = np.asarray(wl)[order], np.asarray(z)[:, order]
     ok = scale.valid(t)
     t, z = t[ok], z[ok]
     if len(t) < 2:
