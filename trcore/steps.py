@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 import json
 from pathlib import Path
 import numpy as np
-from scipy.ndimage import median_filter
+from scipy.ndimage import median_filter, rank_filter
 
 from .model import Dataset, _quiet, AUX_ROUND_T, AUX_ROUND_T_WL
 
@@ -232,20 +232,119 @@ def round_average(ds, weighting='frames', saturation='window'):
                     meta={**ds.meta, 'round_weighting': weighting, 'saturation': saturation})
 
 
+def _local_scale(dev, window, pool_rounds=False):
+    """Robust noise scale at every point of `dev` (rounds, delays, spectral): 1.4826 × the median |dev| in
+    blocks of `window` pixels along the spectrum (and over all rounds when `pool_rounds`), linearly
+    interpolated between block centres. Noise follows the signal (shot noise is larger on a PL peak), so one
+    number per spectrum would flag ordinary noise where the signal is strong. Floored by the spectrum's
+    typical non-zero |dev|, so data stored in coarse steps (many exact zeros) do not get a scale of zero."""
+    a = np.abs(np.asarray(dev, float))
+    nr, nt, n = a.shape
+    nb = max(1, int(np.ceil(n / window)))
+    blocks = np.pad(a, [(0, 0), (0, 0), (0, nb * window - n)], constant_values=np.nan).reshape(nr, nt, nb, window)
+    with _quiet():
+        if pool_rounds:
+            med = np.nanmedian(blocks.transpose(1, 2, 0, 3).reshape(nt, nb, nr * window), axis=-1)[None]
+        else:
+            med = np.nanmedian(blocks, axis=-1)                                     # (nr, nt, nb)
+        floor = np.nanmedian(np.where(a > 0, a, np.nan), axis=-1, keepdims=True)
+    # block centres -> every pixel (the last block may be short: its centre is the middle of what it holds)
+    centres = np.arange(nb) * window + (window - 1) / 2
+    centres[-1] = ((nb - 1) * window + n - 1) / 2
+    pos = np.interp(np.arange(n), centres, np.arange(nb)) if nb > 1 else np.zeros(n)
+    lo = np.floor(pos).astype(int); hi = np.minimum(lo + 1, nb - 1); f = pos - lo
+    med = np.where(np.isfinite(med), med, 0.0)
+    local = med[..., lo] * (1 - f) + med[..., hi] * f
+    return 1.4826 * np.maximum(local, np.nan_to_num(floor, nan=np.inf))
+
+
+def _narrow(a, size):
+    """The narrow part of `a` along the spectrum (last axis), for spike tests. Returns (resid, peak, around):
+      around  the median of the `size - 1` nearest neighbours, the point itself left out (a point that is its
+              own median would give a residual of exactly 0, about 1 time in `size`, and drag the noise scale down)
+      resid   a - around: what the noise scale is measured on
+      peak    how far the point stands out from BOTH sides, signed (each side: the median of the `size - 1`
+              points next to it, so a second spike close by does not hide the first), and 0 when the sides
+              disagree in sign: a step edge stands out from one side only and is not a spike.
+    At the ends a side may be short or missing; a missing side is skipped. NaN points are left out and stay NaN."""
+    h, w = size // 2, size - 1
+    a = np.asarray(a, float)
+    finite = np.isfinite(a)
+    if finite.all():
+        # fast path: footprints centred on the point (2w+1 wide); 'mirror' at the ends makes a missing side a
+        # copy of the other side, as below
+        def med(cols):                  # the mean of the two middle values for an even count, as np.median
+            fp = np.zeros((1,) * (a.ndim - 1) + (2 * w + 1,), bool); fp[..., cols] = True
+            k = len(cols)
+            upper = rank_filter(a, k // 2, footprint=fp, mode='mirror')
+            return upper if k % 2 else (upper + rank_filter(a, k // 2 - 1, footprint=fp, mode='mirror')) / 2
+        around = med(list(range(w - h, w)) + list(range(w + 1, w + 1 + h)))
+        left, right = med(list(range(w))), med(list(range(w + 1, 2 * w + 1)))
+    else:
+        pad = np.pad(a, [(0, 0)] * (a.ndim - 1) + [(w, w)], constant_values=np.nan)
+        win = np.lib.stride_tricks.sliding_window_view(pad, 2 * w + 1, axis=-1)   # (..., n, 2w+1), centre at w
+        with _quiet():
+            around = np.nanmedian(np.concatenate([win[..., w - h:w], win[..., w + 1:w + 1 + h]], axis=-1), axis=-1)
+            left = np.nanmedian(win[..., :w], axis=-1)
+            right = np.nanmedian(win[..., w + 1:], axis=-1)
+    dl, dr = a - left, a - right
+    dl = np.where(np.isnan(dl), dr, dl); dr = np.where(np.isnan(dr), dl, dr)        # a missing side: the other
+    peak = np.where(np.sign(dl) == np.sign(dr), np.sign(dl) * np.minimum(np.abs(dl), np.abs(dr)), 0.0)
+    return np.where(finite, a - around, np.nan), np.where(finite, peak, np.nan), around
+
+
+def _step_floor(a, size):
+    """A lower bound of the noise scale: 1.4826 × the median |point-to-point difference| / √2 over the 4·size+1
+    pixels around each point. About the noise for noisy data; for smooth data with little or no noise
+    (simulated, smoothed elsewhere, or a round that differs from the others by a scale factor) it follows the
+    slope of the nearby flanks, so the curvature of a peak top is not taken for a spike. Centred and short, so
+    a peak top a few pixels wide is not judged by the flat tails far away."""
+    step = np.abs(np.diff(a, axis=-1, append=a[..., -1:])) / np.sqrt(2)
+    return 1.4826 * median_filter(np.nan_to_num(step), size=(1,) * (a.ndim - 1) + (4 * size + 1,), mode='mirror')
+
+
 @step('despike', '去尖峰', 'quality', size=5, threshold=6.0)
 def despike(ds, size=5, threshold=6.0):
-    """Replace points that stand out from a running median along the spectrum by more than `threshold` robust
-    standard deviations (1.4826 × MAD of that spectrum's residual) with the median."""
-    data = ds.data.copy(); replaced = 0
+    """Replace isolated spikes (cosmic rays, hot pixels) and nothing else. A spike is narrow (one or two pixels
+    along the spectrum) and more than `threshold` local robust standard deviations high.
+    With three or more rounds in use, height is measured on a point's difference from the median of all rounds
+    in use, against the same difference at its neighbours along the spectrum: a round that differs over a broad
+    band is left alone (dropping rounds is the round selection's job). A spike is replaced by the median of the
+    other rounds. With fewer rounds the rounds cannot vote: height is measured on the spectrum itself against
+    its neighbours, and the median of the `size - 1` neighbours replaces a spike. The noise scale is at least
+    the local point-to-point variation, so the top of a smooth peak in data with little noise is kept. In both cases the point must
+    stand out from the neighbours on both sides, in the same direction, so a step edge is not a spike.
+    The noise scale is local (blocks of 8·size+1 pixels), so the larger noise on a strong signal is not taken
+    for spikes. Rounds not in use are left as they are."""
+    size = max(3, int(size) | 1)
+    thr = float(threshold)
+    data = ds.data.copy()
     finite = np.isfinite(data)
-    filled = np.where(finite, data, 0.0)
-    smooth = median_filter(filled, size=(1, 1, int(size)), mode='nearest')
-    resid = np.where(finite, data - smooth, np.nan)
-    with _quiet():
-        mad = np.nanmedian(np.abs(resid - np.nanmedian(resid, axis=2, keepdims=True)), axis=2, keepdims=True)
-    spikes = finite & (np.abs(resid) > float(threshold) * 1.4826 * np.where(mad > 0, mad, np.inf))
-    data[spikes] = smooth[spikes]; replaced = int(spikes.sum())
-    return ds.with_(f'Despike: {replaced} point(s) replaced by the running median (window {size}, {threshold} σ)', data=data)
+    window = 8 * size + 1
+    use = np.flatnonzero(ds.round_used)
+    if len(use) >= 3:
+        x = data[use]
+        with _quiet():
+            ref = np.nanmedian(x, axis=0)
+            # leave-one-out: the median of the other rounds (with an odd number of rounds one plain deviation
+            # per point is exactly zero, which would pull the noise scale down)
+            others = np.stack([np.nanmedian(np.delete(x, i, axis=0), axis=0) for i in range(len(use))])
+        _, height, _ = _narrow(x - ref[None], size)
+        noise, _, _ = _narrow(x - others, size)
+        scale = np.maximum(_local_scale(noise, window, pool_rounds=True), _step_floor(x - others, size))
+        spikes = np.isfinite(x) & (np.abs(height) > thr * scale)
+        x[spikes] = others[spikes]
+        data[use] = x
+        replaced, how = int(spikes.sum()), f'rounds compared ({len(use)} in use)'
+    else:
+        resid, height, around = _narrow(data, size)
+        scale = np.maximum(_local_scale(resid, window), _step_floor(data, size))
+        spikes = finite & (np.abs(height) > thr * scale)
+        data[spikes] = around[spikes]
+        replaced, how = int(spikes.sum()), 'along each spectrum'
+    share = replaced / max(int(finite.sum()), 1)
+    return ds.with_(f'Despike ({how}): {replaced} point(s) replaced ({100 * share:.2g} %; window {size}, {thr:g} σ local)',
+                    data=data)
 
 
 @step('mask_wavelengths', '光谱区域掩膜', 'region', ranges=[[395.0, 405.0]])

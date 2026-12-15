@@ -392,3 +392,77 @@ def test_presets_time_units_and_series_names(tmp_path):
     assert np.isclose(kj.options['split'], 0.002)
     assert guess_series('MAPbI3_25uJ_295K.csv') == {'fluence_uJcm2': 25.0, 'temperature_K': 295.0}
     assert guess_series('S1 0p5mW perp.h5') == {'power_mW': 0.5, 'polarization': '⊥'}
+
+
+def _spiky(nr, seed=3):
+    """Smooth PL-like data whose noise grows with the signal (shot noise), plus 40 isolated spikes."""
+    rng = np.random.default_rng(seed)
+    t = np.linspace(-2, 20, 60); wl = np.linspace(550, 750, 400)
+    clean = 5000 * np.exp(-((wl - 640) / 15) ** 2)[None, :] * np.exp(-np.clip(t, 0, None) / 8)[:, None] + 50
+    data = np.stack([rng.poisson(clean).astype(float) for _ in range(nr)])
+    noisy = data.copy()
+    r = rng.integers(0, nr, 40); ti = rng.integers(0, len(t), 40); wi = rng.integers(0, len(wl), 40)
+    data[r, ti, wi] += 3000 + 50 * np.sqrt(clean[ti, wi])
+    ds = Dataset(t=t, wl=wl, data=data, kind='TRPL', round_used=np.ones(nr, bool))
+    return ds, noisy, (r, ti, wi)
+
+
+@pytest.mark.parametrize('nr', [1, 3, 6])
+def test_despike_finds_spikes_and_leaves_shot_noise_alone(nr):
+    from trcore.steps import STEPS
+    ds, noisy, (r, ti, wi) = _spiky(nr)
+    out = STEPS['despike'].func(ds)
+    spikes = np.zeros(ds.data.shape, bool); spikes[r, ti, wi] = True
+    assert (out.data[spikes] != ds.data[spikes]).all()                          # every spike replaced
+    assert np.abs(out.data[spikes] - noisy[spikes]).max() < 0.2 * 3000          # by something close to the truth
+    wrongly = (out.data != ds.data) & ~spikes
+    assert wrongly.mean() < 5e-4, wrongly.sum()                                 # shot noise on the peak is kept
+    assert ('rounds compared' in out.log[-1]) == (nr >= 3)
+
+
+def test_despike_compares_only_rounds_in_use():
+    from trcore.steps import STEPS
+    ds, _, _ = _spiky(4)
+    bad = ds.data.copy(); bad[3] *= 0.2                                         # a dropped round, far off
+    ds = ds.with_(data=bad, round_used=np.array([True, True, True, False]))
+    out = STEPS['despike'].func(ds)
+    assert np.array_equal(out.data[3], bad[3], equal_nan=True)                  # left as it is
+    assert 'rounds compared (3 in use)' in out.log[-1]
+
+
+def test_despike_catches_a_spike_on_the_first_pixel():
+    from trcore.steps import STEPS
+    t = np.linspace(0, 10, 20); wl = np.linspace(400, 700, 150)
+    rng = np.random.default_rng(0)
+    data = rng.normal(0, 1, (1, 20, 150)); data[0, 5, 0] += 40; data[0, 9, -1] -= 40
+    out = STEPS['despike'].func(Dataset(t=t, wl=wl, data=data, kind='TA'))
+    assert abs(out.data[0, 5, 0]) < 5 and abs(out.data[0, 9, -1]) < 5
+
+
+def test_despike_leaves_a_broad_difference_of_one_round_alone():
+    """A round that differs over a band (drift, a flash over one frame) is not a spike: dropping or keeping that
+    round is the round selection's call."""
+    from trcore.steps import STEPS
+    ds, noisy, _ = _spiky(6)
+    x = noisy.copy(); x[5, 20:23, 200:260] += 400                               # 60 px wide, 3 delays, round 6
+    out = STEPS['despike'].func(ds.with_(data=x))
+    assert np.array_equal(out.data, x)
+
+
+def test_despike_keeps_smooth_noise_free_peaks():
+    from trcore.steps import STEPS
+    wl = np.linspace(450, 650, 61); t = np.array([-1.0, 0.0, 1.0])
+    y = np.exp(-((wl - 515) / 20) ** 2)
+    ds = Dataset(t=t, wl=wl, data=np.stack([y * 0, y, y * .7])[None], kind='TA')
+    assert np.array_equal(STEPS['despike'].func(ds).data, ds.data)
+    narrow = ds.data.copy(); narrow[0, 1, 40] += 2.0                            # a real spike is still found
+    assert STEPS['despike'].func(ds.with_(data=narrow)).data[0, 1, 40] < 0.5
+
+
+def test_despike_keeps_rounds_that_differ_by_a_scale_factor():
+    from trcore.steps import STEPS
+    wl = np.linspace(450, 650, 61); t = np.array([-1.0, 0.0, 1.0])
+    y = np.exp(-((wl - 515) / 20) ** 2)
+    one = np.stack([y * 0, y, y * .7])
+    ds = Dataset(t=t, wl=wl, data=np.stack([one, one * .5, one * 2]), kind='TA', round_used=np.ones(3, bool))
+    assert np.array_equal(STEPS['despike'].func(ds).data, ds.data)

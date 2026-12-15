@@ -40,11 +40,14 @@ def source_units(path, importer, orientation, time, spectral):
 
 
 DEFAULT_TEMPLATES = {
-    'TA-默认': Recipe(name='TA-默认').add('select_rounds', min_correlation=0.9).add('subtract_pre_t0', t_max=-0.5),
+    # despike after the round selection: it compares only the rounds in use, so a dropped round is not patched
+    'TA-默认': (Recipe(name='TA-默认').add('select_rounds', min_correlation=0.9).add('despike')
+              .add('subtract_pre_t0', t_max=-0.5)),
     'Kerr-默认': (Recipe(name='Kerr-默认').add('subtract_recorded_background', source='auto').add('apply_response')
-                .add('select_rounds', min_correlation=0.95)
+                .add('select_rounds', min_correlation=0.95).add('despike')
                 .add('round_average', weighting='frames', saturation='window')),   # Kerr Studio's rules
-    'TRPL-默认': Recipe(name='TRPL-默认').add('select_rounds', min_correlation=0.95).add('subtract_baseline', percentile=5.0),
+    'TRPL-默认': (Recipe(name='TRPL-默认').add('select_rounds', min_correlation=0.95).add('despike')
+                .add('subtract_baseline', percentile=5.0)),
 }
 WHAT_TITLES = {'peaks': '光谱峰拟合', 'map': '二维图', 'kinetics': '动力学', 'spectra': '多延时光谱', 'fit': '拟合', 'components': '成分谱'}
 
