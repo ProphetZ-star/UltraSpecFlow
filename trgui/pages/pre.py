@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QMessageBox, QLineEdit, QSpinBox, QSplitter, QStackedWidget, QVBoxLayout, QWidget
 
 from trcore.globalfit import svd
@@ -19,6 +19,7 @@ from .. import style
 from ..plotting import spectral_title, CurvePlot, MapView, styled_plot
 from ..widgets import (Card, ParamForm, STEP_HINTS, Segmented, button, field, fmt, hbox, hr, label, parse_float, sec)
 from ..log_text import log_text
+from ..step_help import explain
 from .base import Page, Switch
 
 
@@ -105,11 +106,20 @@ class PrePage(Page):
         p.add(self.chirp_box)
         p.add(hr())
         p.add(sec('这一步做了什么'))
+        # what the step does with the parameters now in the form, and how the options differ: follows the form
+        # at once, before 应用
+        self.explain = p.add(label('', 'lbl', wrap=True)); self.explain.setTextFormat(Qt.RichText)
+        self.result_cap = p.add(label('结果', 'quiet', wrap=True))
         self.diag = p.add(label('', 'lbl', wrap=True))
+        self._explain_timer = QTimer(self.panel); self._explain_timer.setSingleShot(True); self._explain_timer.setInterval(250)
+        self._explain_timer.timeout.connect(self._update_explain)
+        self._applied_lines = []
+        self.before = None
         p.end()
         self.reset_btn = button('清除覆盖', '', self.reset)
         self.apply_btn = button('应用', 'primary', self.apply, '应用当前参数  Ctrl+Enter')
         self.form.edited.connect(self.mark_pending)
+        self.form.edited.connect(self._explain_timer.start)
         p.add_foot(hbox(self.reset_btn, self.apply_btn))
         self.remove_btn = p.add_foot(button('从处理链移除这一步', 'link', self.remove))
 
@@ -171,6 +181,7 @@ class PrePage(Page):
             self.param_title.setText('步骤参数')
             self.h_stage.setText(''); self.h_title.setText('处理链是空的'); self.h_hint.setText('用左侧“添加步骤”。')
             self.form.build('', {}, placeholder='处理链里还没有步骤，没有可编辑的参数。'); self.diag.setText('')
+            self.explain.setText(''); self.result_cap.hide()
             self.apply_btn.setEnabled(False); self.reset_btn.setEnabled(False); self.remove_btn.setEnabled(False)
             return
         st = STEPS[self.step]
@@ -208,6 +219,36 @@ class PrePage(Page):
         lines = list(self.after.log[len(self.before.log):])
         if not enabled:
             lines = ['这一步已停用（左侧复选框），数据不经过它。']
+        self._applied_lines = lines
+        self._update_explain()
+
+    def _update_explain(self):
+        """Explain the step with the parameters in the form; when they differ from the applied ones, run the step
+        on the data that enter it to show what it would do (nothing is stored until 应用)."""
+        if self.step is None or self.before is None:
+            return
+        st = STEPS[self.step]
+        applied = self.s.step_values(self.step)
+        try:
+            values = {**applied, **self.form.values()}
+        except ValueError as ex:
+            self.explain.setText(explain(self.step, applied, self.before))
+            self.result_cap.setText('结果'); self.result_cap.show()
+            self.diag.setText(f'参数有误：{ex}')
+            return
+        self.explain.setText(explain(self.step, values, self.before))
+        lines, cap = self._applied_lines, '结果'
+        if self.pending() and self._applied_lines[:1] != ['这一步已停用（左侧复选框），数据不经过它。']:
+            cap = '结果 · 按当前选择预览，点「应用」后生效'
+            try:
+                if self.before.kind not in st.kinds:
+                    lines = [f'{self.step}: skipped (not for {self.before.kind})']
+                else:
+                    preview = st.func(self.before, **{**st.defaults, **values})
+                    lines = list(preview.log[len(self.before.log):])
+            except Exception as ex:          # e.g. a file being typed, or a selection that leaves no round
+                lines = [f'无法预览：{ex}']
+        self.result_cap.setText(cap); self.result_cap.show()
         self.diag.setToolTip('\n'.join(lines))
         self.diag.setText('\n'.join(log_text(line) for line in lines) or '—')
 

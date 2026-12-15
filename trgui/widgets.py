@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, 
                                QWidget)
 
 from . import style
+from .step_help import choices
 
 
 class ElidedLabel(QLabel):
@@ -590,18 +591,15 @@ class CursorLegend(PinLegend):
 
 # ---- step parameter form ---------------------------------------------------------------------------------------
 
-SOURCE_CHOICES = [('auto', '自动：有记录的背景谱就用它，否则用帧基线'), ('recorded', '记录的背景谱'),
-                  ('frame_baseline', '每帧最低 5 % 像素的基线')]
+SOURCE_CHOICES = choices('subtract_recorded_background', 'source')
 
 # step → [(param, label, kind, extra)]; kinds: float, float?, int, choice, ranges, floats, rounds, file, str
 PARAM_UI = {
     'subtract_recorded_background': [('source', '背景来源', 'choice', SOURCE_CHOICES)],
     'apply_response': [('file', '响应文件（空 = 用数据自带的 R(λ)）', 'file', '两列文件 (*.csv *.txt *.dat);;所有文件 (*)'),
                        ('min_fraction', '低于峰值的此比例视为无响应（Kerr Studio 用 0.05）', 'float', None)],
-    'round_average': [('weighting', '多轮合并', 'choice', [('frames', '按帧（Kerr Studio：每个有效帧算一次）'),
-                                                       ('rounds', '按轮等权（每轮平均值算一次）')]),
-                      ('saturation', '饱和点', 'choice', [('window', '窗口内有饱和像素就去掉该轮该点（Kerr Studio）'),
-                                                       ('pixel', '只去掉饱和的像素')])],
+    'round_average': [('weighting', '多轮合并', 'choice', choices('round_average', 'weighting')),
+                      ('saturation', '饱和点', 'choice', choices('round_average', 'saturation'))],
     'select_rounds': [('rounds', '使用的轮次（空 = 全部；如 1, 2, 4）', 'rounds', None),
                       ('min_correlation', '自动剔除阈值 r（空 = 不自动剔除）', 'float?', None)],
     'despike': [('size', '中位数窗口（点）', 'int', (3, 51)), ('threshold', '阈值（倍局部噪声）', 'float', None)],
@@ -617,8 +615,7 @@ PARAM_UI = {
     'bin_wavelength': [('factor', '每箱合并的列数', 'int', (1, 64))],
     'svd_denoise': [('k', '保留的分量数 k', 'int', (1, 50))],
     'scale': [('factor', '乘以', 'float', None), ('unit', '新单位', 'str', None)],
-    'to_energy': [('jacobian', '数值', 'choice', [(False, '不变（每通道计数、ΔA 等）'),
-                                                 (True, '乘 λ²/hc（数据是每 nm 的谱密度时）')])],
+    'to_energy': [('jacobian', '数值', 'choice', choices('to_energy', 'jacobian'))],
 }
 
 STEP_HINTS = {
@@ -638,6 +635,16 @@ STEP_HINTS = {
     'to_energy': '波长换成光子能量；只有数据是每 nm 的谱密度时才乘 λ²/hc，单位随之改为每 eV',
     'round_average': '多轮怎样合并、饱和点怎样去掉；Kerr 数据默认与 Kerr Studio 相同（按帧、按窗口）',
 }
+
+
+def fit_panel(combo: QComboBox) -> QComboBox:
+    """A combo that takes the width its panel gives it instead of the width of its longest item (which would
+    push the panel wider than the window and cut the box off); the list that opens stays wide enough to read."""
+    combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+    combo.setMinimumContentsLength(4)
+    combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+    combo.view().setMinimumWidth(combo.view().sizeHintForColumn(0) + 24)
+    return combo
 
 
 class ParamForm(QWidget):
@@ -663,6 +670,7 @@ class ParamForm(QWidget):
                 for key, text in extra:
                     w.addItem(text, key)
                 i = w.findData(v); w.setCurrentIndex(max(0, i))
+                fit_panel(w)
                 w.currentIndexChanged.connect(self.edited)
             elif kind == 'int':
                 w = QSpinBox(); lo, hi = extra or (0, 10 ** 6); w.setRange(lo, hi); w.setValue(int(v or lo))
