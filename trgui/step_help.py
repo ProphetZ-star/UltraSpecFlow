@@ -122,6 +122,18 @@ def explain(step, values, ds):
                       f'自动剔除：在上面选中的轮次里只保留 r ≥ {fmt(thr)} 的轮；没有一轮达到时保留原选择并给出提示。'))
         if n == 1:
             out.append(_note('这份数据只有 1 轮，这一步不起作用。'))
+    elif step == 'fix_bad_pixels':
+        thr = v.get('threshold', 8.0)
+        out.append(_p('修补探测器上每一帧都读数异常的像素：坏点、响应偏弱的像素或热像素。它们在每一轮、每个延时、'
+                      '记录的背景里都比邻点高或低同样多，所以扣背景和去尖峰（按轮比较）都去不掉，扣完背景后在光谱上留下一根固定的尖刺或尖坑。'))
+        out.append(_p('识别：在所有在用轮次、所有延时的平均光谱里（文件有记录的背景谱时也在背景谱里），'
+                      f'找只有 1–2 个像素宽、比左右两侧都高或都低、超过 {fmt(thr)} 倍局部尺度的点。'
+                      '局部尺度取局部噪声和邻点间起伏中较大的那个，所以光滑的谱峰不会被当成坏像素；三个像素以上宽的结构也不算。'))
+        out.append(_p('修补：用两侧最近的正常像素按波长线性插值，数据和记录的背景一起修补，所以随后扣背景时不会再出现尖峰。'
+                      '阈值越小找出的像素越多。'))
+        if ds is not None:
+            out.append(_note('这份数据有记录的背景谱，背景里的坏像素也会一起找出并修补。' if 'background' in aux
+                             else '这份数据没有记录的背景谱，只在平均光谱里找。'))
     elif step == 'despike':
         size, thr = int(v.get('size', 5)), v.get('threshold', 6.0)
         k = int(np.count_nonzero(ds.round_used)) if ds is not None else None

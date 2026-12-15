@@ -62,6 +62,8 @@ def step_detail(step: str, p: dict, wl_unit: str = 'nm') -> str:
         return f't₀ = {f(p.get("t0", 0))} ps'
     if step == 'subtract_baseline':
         return f'每谱 {f(p.get("percentile", 5))} % 分位数'
+    if step == 'fix_bad_pixels':
+        return f'自动识别 · {f(p.get("threshold", 8))} 倍'
     if step == 'despike':
         return f'窗口 {p.get("size", 5)} · {f(p.get("threshold", 6))} σ'
     if step == 'scale':

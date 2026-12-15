@@ -80,6 +80,63 @@ def run_rank(name: str) -> tuple:
 
 # ---- calibration (Kerr-gated TRPL: the importer leaves these to the recipe so they stay changeable) ----------
 
+def _bad_columns(spectrum, threshold, size=5):
+    """Columns of one spectrum that stand out from their neighbours on both sides by more than `threshold` times
+    the local scale, and are at most two pixels wide (a nearest neighbour must look normal: a feature three or
+    more pixels wide is a spectral feature, not a pixel)."""
+    m = np.asarray(spectrum, float)[None, None, :]
+    resid, peak, around = _narrow(m, size)
+    scale = np.maximum(_local_scale(resid, 8 * size + 1), _step_floor(m, size))[0, 0]
+    peak, around, m = peak[0, 0], around[0, 0], m[0, 0]
+    with np.errstate(invalid='ignore'):
+        hit = np.abs(peak) > float(threshold) * scale
+    out = []
+    for j in np.flatnonzero(hit):
+        dev = abs(m[j] - around[j])
+        normal = [abs(m[k] - around[j]) < 0.5 * dev for k in (j - 1, j + 1) if 0 <= k < len(m) and np.isfinite(m[k])]
+        if any(normal):
+            out.append(int(j))
+    return out
+
+
+@step('fix_bad_pixels', '坏像素修补', 'calibration', threshold=8.0)
+def fix_bad_pixels(ds, threshold=8.0):
+    """Repair detector pixels that read wrong in every frame (a dead or weak pixel, a hot pixel). They stand out
+    from their neighbours by about the same amount at every delay, in every round and in the recorded
+    background, so neither the background subtraction nor despike (which compares rounds) removes them.
+    Found as one- or two-pixel outliers, on both sides, of the mean spectrum over the rounds in use and all
+    delays, and of the recorded background when the file has one, at more than `threshold` times the local
+    scale (the larger of the local noise and the local point-to-point variation: smooth peaks are kept).
+    Each bad column is replaced, in the data and in the recorded background alike, by linear interpolation in
+    wavelength between the nearest good columns on either side (the nearest good one at an end)."""
+    use = np.asarray(ds.round_used, bool)
+    with _quiet():
+        mean = np.nanmean(ds.data[use].reshape(-1, len(ds.wl)), axis=0)
+    bad = set(_bad_columns(mean, threshold))
+    if 'background' in ds.aux:
+        bad |= set(_bad_columns(np.asarray(ds.aux['background'], float), threshold))
+    bad = sorted(bad)
+    if not bad:
+        return ds.with_(f'Bad pixels: none found ({threshold:g} × local scale)')
+    good = np.setdiff1d(np.arange(len(ds.wl)), bad)
+    order = np.argsort(ds.wl[good])
+    gw = ds.wl[good][order]
+
+    def repair(a):                      # last axis = columns
+        a = np.array(a, float, copy=True)
+        flat = a.reshape(-1, a.shape[-1])
+        for row in flat:
+            row[bad] = np.interp(ds.wl[bad], gw, row[good][order])
+        return a
+
+    aux = dict(ds.aux)
+    if 'background' in aux:
+        aux['background'] = repair(aux['background'])
+    where = ', '.join(f'{ds.wl[j]:.2f}' for j in bad[:12]) + (' …' if len(bad) > 12 else '')
+    return ds.with_(f'Bad pixels: {len(bad)} column(s) repaired by interpolation from their neighbours '
+                    f'(at {where} {ds.wl_unit}; {threshold:g} × local scale)', data=repair(ds.data), aux=aux)
+
+
 @step('subtract_recorded_background', '扣除记录背景', 'calibration', kinds=('TRPL',), source='auto')
 def subtract_recorded_background(ds, source='auto'):
     """Subtract the background the instrument recorded: 'recorded' (the background spectrum, raw counts per

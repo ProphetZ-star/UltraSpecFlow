@@ -466,3 +466,51 @@ def test_despike_keeps_rounds_that_differ_by_a_scale_factor():
     one = np.stack([y * 0, y, y * .7])
     ds = Dataset(t=t, wl=wl, data=np.stack([one, one * .5, one * 2]), kind='TA', round_used=np.ones(3, bool))
     assert np.array_equal(STEPS['despike'].func(ds).data, ds.data)
+
+
+def _detector(nr=4, seed=5, dead=None, bg_only=None):
+    """Poisson PL on a recorded background; `dead`: a column with 20 % response in data and background alike;
+    `bg_only`: a dead column (20 % response) in the background only."""
+    rng = np.random.default_rng(seed)
+    t = np.linspace(-2, 20, 40); wl = np.linspace(590, 720, 600)
+    bgl = 500 + 3000 * np.exp(-((wl - 700) / 10) ** 2)
+    sig = 200 * np.exp(-((wl - 640) / 12) ** 2)[None, :] * np.exp(-np.clip(t, 0, None) / 6)[:, None]
+    gain = np.ones(len(wl))
+    if dead is not None:
+        gain[dead] = 0.2
+    data = np.stack([rng.poisson((bgl + sig) * gain).astype(float) for _ in range(nr)])
+    bg = rng.poisson(bgl * gain).astype(float)
+    if bg_only is not None:
+        bg[bg_only] *= 0.2
+    return Dataset(t=t, wl=wl, data=data, kind='TRPL', round_used=np.ones(nr, bool), aux={'background': bg})
+
+
+def test_bad_pixels_found_in_data_and_background_and_repaired():
+    from trcore.steps import STEPS
+    ds = _detector(dead=300)
+    out = STEPS['fix_bad_pixels'].func(ds)
+    assert 'Bad pixels: 1 column(s)' in out.log[-1] and f'{ds.wl[300]:.2f}' in out.log[-1]
+    sub = STEPS['subtract_recorded_background'].func(out, source='recorded')
+    z = np.nanmean(sub.z, axis=0)
+    assert abs(z[300] - (z[299] + z[301]) / 2) < 15                              # no pit left
+    assert np.array_equal(np.delete(out.data, 300, axis=2), np.delete(ds.data, 300, axis=2))   # others untouched
+
+
+def test_bad_pixel_only_in_the_background_is_found():
+    from trcore.steps import STEPS
+    ds = _detector(bg_only=420)
+    out = STEPS['fix_bad_pixels'].func(ds)
+    assert f'{ds.wl[420]:.2f}' in out.log[-1]
+    bg = out.aux['background']
+    assert abs(bg[420] - (bg[419] + bg[421]) / 2) < 6 * np.sqrt(bg[420])
+
+
+def test_bad_pixels_keep_smooth_peaks_and_wider_features():
+    from trcore.steps import STEPS
+    ds = _detector()
+    assert 'none found' in STEPS['fix_bad_pixels'].func(ds).log[-1]           # Poisson noise, smooth peaks
+    wl = np.linspace(450, 650, 61); y = np.exp(-((wl - 515) / 20) ** 2)
+    clean = Dataset(t=np.array([0.0, 1.0]), wl=wl, data=np.stack([y, y * .5])[None], kind='TA')
+    assert 'none found' in STEPS['fix_bad_pixels'].func(clean).log[-1]        # no noise at all
+    three = ds.data.copy(); three[:, :, 200:203] += 400                       # three pixels wide: a feature
+    assert 'none found' in STEPS['fix_bad_pixels'].func(ds.with_(data=three)).log[-1]

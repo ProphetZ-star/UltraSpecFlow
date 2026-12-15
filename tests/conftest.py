@@ -4,6 +4,18 @@ import gc
 import pytest
 
 
+@pytest.fixture(autouse=True, scope='session')
+def isolated_settings(tmp_path_factory):
+    """Keep tests off the user's own preferences (e.g. legends hidden in Explore) and leave them untouched:
+    every QSettings, native or ini, goes to a fresh folder for the session."""
+    from PySide6.QtCore import QSettings
+    folder = str(tmp_path_factory.mktemp('settings'))
+    QSettings.setDefaultFormat(QSettings.IniFormat)
+    for scope in (QSettings.UserScope, QSettings.SystemScope):
+        QSettings.setPath(QSettings.IniFormat, scope, folder)
+    yield
+
+
 @pytest.fixture(autouse=True)
 def release_test_windows():
     yield
