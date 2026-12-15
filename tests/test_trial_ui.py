@@ -162,6 +162,21 @@ def test_colorbar_reserves_text_space(ui):
     assert axis.fixedWidth is None and axis.style['autoExpandTextSpace']
 
 
+
+def test_pin_legend_menu_is_readable(ui):
+    """The legend's right-click menu has the app's white menu background (a bare 'background:transparent' on
+    the legend body used to reach it, and the menu showed black)."""
+    from PySide6.QtGui import QColor
+    app, w, e, _ = ui
+    w.s.entry.pins.clear()
+    w.s.pin('wl', 500)
+    app.processEvents()
+    menu = e.kin_pins.lay.itemAt(0).widget().context_menu()
+    menu.ensurePolished(); menu.adjustSize()
+    image = menu.grab().toImage()
+    corner = QColor(image.pixel(menu.width() - 4, menu.height() // 2))
+    assert corner.alpha() == 255 and min(corner.red(), corner.green(), corner.blue()) > 240
+
 def test_pin_legend_rebuilt_in_visible_view(ui):
     app, w, e, _ = ui
     w.resize(1440, 900)

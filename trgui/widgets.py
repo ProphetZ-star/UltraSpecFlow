@@ -471,11 +471,14 @@ class Chip(QFrame):
     def contextMenuEvent(self, event):
         if not self.menu:
             event.ignore(); return
+        self.context_menu().exec(event.globalPos())
+
+    def context_menu(self):
         from PySide6.QtWidgets import QMenu
         menu = QMenu(self)
         menu.addAction('修改数值…', lambda: self.edited.emit(self.value))
         menu.addAction('移除', lambda: self.removed.emit(self.value))
-        menu.exec(event.globalPos())
+        return menu
 
 
 class PinLegend(QScrollArea):
@@ -495,7 +498,10 @@ class PinLegend(QScrollArea):
         self.setStyleSheet('QScrollArea { border: 0; background: transparent; }')
         self.viewport().setAutoFillBackground(False)
         body = QWidget()
-        body.setStyleSheet('background:transparent')
+        # Only the body itself: a bare 'background:transparent' also reached the chips' right-click menu,
+        # which then showed black.
+        body.setObjectName('pinBody')
+        body.setStyleSheet('QWidget#pinBody { background: transparent; }')
         self.setWidget(body)
         body.setAutoFillBackground(False)
         self.lay = QGridLayout(body)
