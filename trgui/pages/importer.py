@@ -257,7 +257,26 @@ class ImportPage(Page):
         self.template.addItem('独立处理链（从空白开始）', '')
         i = self.template.findData(current); self.template.setCurrentIndex(max(0, i))
         self.template.blockSignals(False)
+        self._follow_project()
         self._update_go()
+
+    def _follow_project(self):
+        """The queue follows the project: a file whose data were removed (or a project without it) can be imported
+        again, and a re-import whose data were removed becomes an ordinary import."""
+        if self._cancel is not None:
+            return                      # an import in progress sets the rows itself
+        here = {str(Path(e.path(self.s.project.base)).resolve()) for e in self.s.entries}
+        changed = False
+        for r in self.rows:
+            if r.get('target') is not None and not any(e is r['target'] for e in self.s.entries):
+                r.pop('target'); r['status'], r['error'] = '就绪', ''
+                changed = True
+            elif r['status'] == '已导入' and r['path'] not in here:
+                r['status'], r['error'] = '就绪', ''
+                changed = True
+        if changed:
+            self.fill_table()
+            self.metadata_preview()
 
     # ---- queue ----------------------------------------------------------------------------------------------
     def pick_files(self):

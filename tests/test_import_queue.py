@@ -117,3 +117,46 @@ def test_preview_after_removal_and_import_settings_while_busy(tmp_path):
         s.dirty = False
         win.close(); win.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+def test_removed_data_can_be_imported_again(tmp_path):
+    """Removing imported data puts its file back in the queue as ready (it stayed '已导入' and could not be
+    imported again); data still in the project stay '已导入'."""
+    import time
+    app = make_app([])
+    win = MainWindow()
+    p, s = win.pages['import'], win.s
+    files = [tmp_path / (name + '.csv') for name in ('kept', 'removed')]
+    for file in files:
+        file.write_text('Delay (ps),500,600\n0,1,1\n1,2,2\n')
+
+    def settle(check):
+        stop = time.monotonic() + 8
+        while not check() and time.monotonic() < stop:
+            app.processEvents()
+            time.sleep(.005)
+        assert check()
+
+    try:
+        win.show_page('import')
+        p.add_files(files)
+        p.do_import()
+        settle(lambda: not s._busy and p._cancel is None and len(s.entries) == 2)
+        assert [r['status'] for r in p.rows] == ['已导入', '已导入']
+        s.remove_entries([1])
+        win.show_page('import')
+        settle(lambda: p.rows[1]['status'] == '就绪')
+        assert p.rows[0]['status'] == '已导入'
+        assert p.go.isEnabled() and '1 个文件' in p.go.text()
+        p.do_import()
+        settle(lambda: not s._busy and p._cancel is None and len(s.entries) == 2)
+        assert [Path(e.source).name for e in s.entries] == ['kept.csv', 'removed.csv']
+        assert [r['status'] for r in p.rows] == ['已导入', '已导入']
+    finally:
+        QThreadPool.globalInstance().waitForDone()
+        app.processEvents()
+        win.s.dirty = False
+        win.close()
+        win.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        app.processEvents()
