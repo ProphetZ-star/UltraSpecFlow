@@ -177,6 +177,32 @@ def test_pin_legend_menu_is_readable(ui):
     corner = QColor(image.pixel(menu.width() - 4, menu.height() // 2))
     assert corner.alpha() == 255 and min(corner.red(), corner.green(), corner.blue()) > 240
 
+
+def test_picked_colour_map_survives_redraw(ui):
+    """A colour map picked from the colour bar's right-click menu stays when Explore redraws the map (moving a
+    pinned slice redraws it, and used to restore the default colours)."""
+    import pyqtgraph as pg
+    from PySide6.QtCore import QPointF, Qt
+    app, w, e, _ = ui
+
+    class RightClick:
+        def button(self): return Qt.MouseButton.RightButton
+        def screenPos(self): return QPointF(0, 0)
+        def accept(self): pass
+    bar = e.map.bar
+    bar.mouseClickEvent(RightClick())
+    bar.colorMapMenu.close()
+    pick = pg.colormap.get('CET-L9')
+    bar.colorMapMenu.sigColorMapTriggered.emit(pick)
+    assert bar.colorMap() is pick
+    draws, set_data = [], e.map.set_data
+    e.map.set_data = lambda *a, **k: (draws.append(1), set_data(*a, **k))
+    w.s.pin('wl', 550)
+    for _ in range(3):
+        app.processEvents()
+    assert draws                            # the map was redrawn
+    assert e.map.bar.colorMap() is pick
+
 def test_pin_legend_rebuilt_in_visible_view(ui):
     app, w, e, _ = ui
     w.resize(1440, 900)

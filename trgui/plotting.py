@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
+from pyqtgraph.widgets.ColorMapMenu import ColorMapMenu
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import QFileDialog, QGraphicsItem, QMenu, QVBoxLayout, QWidget
@@ -196,6 +197,18 @@ def spectral_name(unit):
 
 def spectral_title(unit):
     return f'{spectral_name(unit)} ({unit})'
+
+
+class ColorBar(pg.ColorBarItem):
+    """A colour bar that reports a colour map picked from its right-click menu (`picked(cmap)`), so the map can
+    keep it when it is redrawn. pyqtgraph builds that menu on the first right-click."""
+    picked = None
+
+    def mouseClickEvent(self, ev):
+        fresh = not isinstance(self.colorMapMenu, ColorMapMenu)
+        super().mouseClickEvent(ev)
+        if fresh and isinstance(self.colorMapMenu, ColorMapMenu):
+            self.colorMapMenu.sigColorMapTriggered.connect(lambda cmap: self.picked and self.picked(cmap))
 
 
 def style_colorbar(bar):
@@ -413,6 +426,7 @@ class MapView(QWidget):
         self.image = pg.ImageItem()
         self.plot.addItem(self.image)
         self.bar = None
+        self.picked = {}            # data kind -> the colour map picked from the colour bar's menu (kept on redraw)
         self.compact = compact
         pen = pg.mkPen('#1c2430', width=1, style=Qt.DashLine)
         self.vline = pg.InfiniteLine(angle=90, pen=pen); self.hline = pg.InfiniteLine(angle=0, pen=pen)
@@ -465,11 +479,15 @@ class MapView(QWidget):
         if img is None:
             self.image.clear(); return
         lv = levels or auto_levels(z, ds.kind)
-        cmap = diverging_map() if ds.kind == 'TA' else sequential_map()
+        if ds.kind in self.picked:
+            cmap = self.picked[ds.kind]
+        else:
+            cmap = diverging_map() if ds.kind == 'TA' else sequential_map()
         self.image.setImage(np.nan_to_num(img, nan=lv[0] if ds.kind != 'TA' else 0.0), levels=lv)
         self.image.setRect(rect)
         if self.bar is None:
-            self.bar = pg.ColorBarItem(values=lv, colorMap=cmap, interactive=False, width=12)
+            self.bar = ColorBar(values=lv, colorMap=cmap, interactive=False, width=12)
+            self.bar.picked = self._pick_cmap
             self.bar.ctrlMenu.setParent(self.glw, Qt.Popup)
             self.bar.setImageItem(self.image, insert_in=self.plot)
             style_colorbar(self.bar)
@@ -486,6 +504,10 @@ class MapView(QWidget):
         self.default_rect = rect
         self.plot.vb.setLimits(xMin=rect.left(), xMax=rect.right(), yMin=rect.top(), yMax=rect.bottom())
         self.restore_view()
+
+    def _pick_cmap(self, cmap):
+        if self.ds is not None:
+            self.picked[self.ds.kind] = cmap
 
     def export_rows(self):
         """The shown matrix: first row the spectral axis, first column the delays (data units)."""
