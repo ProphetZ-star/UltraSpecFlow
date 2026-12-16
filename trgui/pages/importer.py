@@ -2,6 +2,7 @@
 file as it will be read, and the settings that become the dataset's import options."""
 from __future__ import annotations
 
+from copy import deepcopy
 from threading import Event
 from PySide6.QtWidgets import QMessageBox
 from pathlib import Path
@@ -17,7 +18,7 @@ from .metadata import CHOICES, MetadataDialog, bare_mode, field_label, filename_
 
 from .. import style
 from ..plotting import MapView
-from ..session import default_template_for, quality_table
+from ..session import Session, _stat, default_template_for, quality_table
 from ..widgets import Card, ElidedLabel, Segmented, dataset_summary, button, checkbox, field, hbox, hr, label, parse_float, sec
 from ..log_text import log_text
 from .base import Page
@@ -108,6 +109,8 @@ class ImportPage(Page):
         super().__init__(session, window)
         self.rows: list[dict] = []
         self._preview_version = 0
+        self._preview_cancel = None
+        self._preview_source = None
         self._syncing = False
         self._cancel = None
         lay = QVBoxLayout(self.center); lay.setContentsMargins(4, 8, 4, 8); lay.setSpacing(10)
@@ -603,8 +606,11 @@ class ImportPage(Page):
         self.pv_map.set_scale(mode)
         self.pv_map.set_data(self.pv_map.ds)
 
-    def preview_selected(self):
+    def preview_selected(self, *, loaded=None):
         self.metadata_preview()
+        if self._preview_cancel is not None:
+            self._preview_cancel.set()
+        self._preview_source = None
         self._preview_version += 1
         version = self._preview_version
         row = self._selected()
@@ -641,13 +647,27 @@ class ImportPage(Page):
                 self.pv_log.setText(self._preview_log(ds))
                 self.pv_log.setToolTip(ds.log[-1] if ds.log else '')
                 self.pv_map.set_data(ds.aligned())
+                self._preview_source = (path, imp, opts, ds)
         def failed(message):
             if active():
                 self.pv_summary.clear()
                 self.pv_error.setText(message)
                 self.pv_error.show()
                 self.s.message.emit(f'预览失败：{message}')
-        self.s.run_async('预览', lambda: self.s.read_source(path, imp, opts), done, failed, report_failure=False)
+        if loaded is not None:
+            done(loaded)
+            return
+        token = self._preview_cancel = Event()
+
+        def read_preview():
+            if token.is_set():
+                raise InterruptedError()
+            ds = self.s.read_source(path, imp, opts, token if imp == 'kerr_h5' else None)
+            if not token.is_set():
+                _ = ds.z  # compute the immutable preview mean off the GUI thread
+            return ds
+
+        self.s.run_async('预览', read_preview, done, failed, report_failure=False)
 
     @staticmethod
     def _preview_log(ds) -> str:
@@ -663,7 +683,7 @@ class ImportPage(Page):
         todo = [r for r in self.rows if r['status'] != '已导入']
         if self._cancel is not None or not todo:
             return
-        settings = [(r, self.importer(r['path']), self.options(r['path'])) for r in todo]
+        settings = [(r, self.unit_key(r)[1], dict(r['opts'])) for r in todo]
         choice = self.series.currentData()
         try:
             pending = self.pending_rows()
@@ -681,29 +701,72 @@ class ImportPage(Page):
         self.center.setEnabled(False)
         self.panel.body.parentWidget().setEnabled(False)
 
+        templates = deepcopy(project.templates)
+        budget = self.s.raw_cache_bytes
+        selected = self._selected()
+        preview = self._preview_source
+        self._preview_version += 1
+        if self._preview_cancel:
+            self._preview_cancel.set()
+
         def work():
-            out = []
-            for r, imp, opts in settings:
+            # A private staging session bounds raw memory while the window's
+            # project and its caches remain exclusively owned by the UI thread.
+            staged = Session(budget)
+            staged.project.templates = templates
+            out, first, warning, selected_data = [], None, '', None
+            for i, (r, imp, opts) in enumerate(settings, 1):
+                if cancel.is_set():
+                    break
+                path = r['path']
+                if i == 1 or i % 10 == 0 or i == len(settings):
+                    self.s.message.emit(f'正在读取 {i}/{len(settings)} · {Path(path).name}')
                 try:
+                    if (imp == 'kerr_h5' and preview and preview[:3] == (path, imp, opts)
+                            and preview[3].meta['source_stat_at_read'] == _stat(path)):
+                        ds = preview[3]
+                    else:
+                        ds = self.s.read_source(path, imp, opts, cancel)
                     if cancel.is_set():
                         break
-                    ds = self.s.read_source(r['path'], imp, opts, cancel)
-                    if cancel.is_set():
-                        break
+                    units = ds.meta.get('source_units', (ds.t_unit, ds.wl_unit))
+                    stamp = ds.meta['source_stat_at_read']
+                    if r is selected:
+                        selected_data = ds
+                        _ = ds.z
                     before = None
                     if r.get('target'):
                         try:
-                            before = self.s.read_source(r['path'], r['target'].importer, r['target'].import_options, cancel)
-                        except InterruptedError:
-                            raise
+                            before = self.s.read_source(path, r['target'].importer, r['target'].import_options, cancel)
                         except (OSError, ValueError):
-                            pass  # The old settings may no longer fit a replacement file.
-                    out.append((r, imp, opts, ds, before, ''))
+                            if cancel.is_set():
+                                break
+                        item = ds
+                    else:
+                        tpl = default_template_for(imp, ds.kind) if tpl_choice == '*auto*' else tpl_choice
+                        meta, series = prepared[path]
+                        value = point(meta, series)
+                        item = staged.add_entry(path, imp, opts, tpl, meta, series,
+                                                value if isinstance(value, (int, float)) else None, loaded=ds)
+                        if first is None:
+                            first = (item, ds)
+                    out.append((r, imp, opts, item, before, stamp, units, ''))
                 except InterruptedError:
                     break
                 except Exception as e:
-                    out.append((r, imp, opts, None, None, str(e)))
-            return out
+                    out.append((r, imp, opts, None, None, None, None, str(e)))
+            if first and not cancel.is_set():
+                entry, raw = first
+                self.s.message.emit('正在后台处理首个数据集 · ' + staged.name_of(entry))
+                try:
+                    # Reinsert the first file if a large batch has evicted it.
+                    staged.raw_cache_bytes = max(budget, staged._bytes(raw))
+                    staged.accept_import(entry, raw, entry.importer, entry.import_options)
+                    result = staged.processed(entry=entry, cancel=cancel)
+                    _ = result.z
+                except Exception as exc:
+                    warning = str(exc)
+            return out, staged._raw, staged._proc, warning, selected_data
 
         def unlock():
             self._cancel = None
@@ -719,13 +782,18 @@ class ImportPage(Page):
                 unlock()
                 self.refresh()
                 return
-            for r, imp, opts, ds, before, err in results:
-                if ds is None:
+            rows, raw_cache, processed_cache, warning, selected_data = results
+            for key, data in raw_cache.items():
+                self.s.cache_raw(key, data)
+            for key, data in processed_cache.items():
+                self.s.cache_processed(key, data)
+            for r, imp, opts, item, before, stamp, units, err in rows:
+                if item is None:
                     r['status'], r['error'] = '读取失败', err
                     continue
-                r.update(units=ds.meta.get('source_units', (ds.t_unit, ds.wl_unit)), unit_error='')
-                tpl = default_template_for(imp, ds.kind) if tpl_choice == '*auto*' else tpl_choice
+                r.update(units=units, unit_error='')
                 if r.get('target') is not None:
+                    ds = item
                     entry = r['target']
                     if not any(e is entry for e in self.s.entries):
                         continue
@@ -747,24 +815,33 @@ class ImportPage(Page):
                     self.s.figuresChanged.emit()
                     r.pop('target', None)
                 else:
-                    try:
-                        meta, series = prepared[r['path']]
-                        value = point(meta, series)
-                        entry = self.s.add_entry(r['path'], imp, opts, tpl, meta, series,
-                                                 value if isinstance(value, (int, float)) else None, loaded=ds)
-                        r['meta'] = meta
-                    except ValueError as exc:
-                        r['status'], r['error'] = '读取失败', str(exc)
+                    if stamp != _stat(r['path']):
+                        r['status'], r['error'] = '读取失败', '读取后源文件已改变或移除，请重新导入'
                         continue
+                    entry = item
+                    self.s.entries.append(entry)
+                    self.s.dirty = True
+                    r['meta'] = prepared[r['path']][0]
                 registered += 1
                 r['status'] = '已导入'
                 if first is None:
                     first = next(i for i, e in enumerate(self.s.entries) if e is entry)
             unlock()
             self.fill_table()
-            self.preview_selected()
+            # Reuse the selected source even if the user started the import
+            # before its initial preview finished. Never launch a third read.
+            if selected is self._selected() and selected_data is not None and selected['status'] == '已导入':
+                self.preview_selected(loaded=selected_data)
+            elif self._preview_source is None or selected is not self._selected():
+                self.preview_selected()
+            else:
+                self.metadata_preview()
             self.s.entriesChanged.emit()
-            if first is not None:
+            if cancel.is_set():
+                self.s.message.emit(f'已取消，已导入 {registered} 个文件')
+            elif warning:
+                self.s.message.emit(f'已导入 {registered} 个文件，首个文件预处理失败：{warning}')
+            elif first is not None:
                 self.s.set_current(first)
                 self.s.message.emit(f'已导入 {registered} 个文件')
                 self.win.show_page('explore')

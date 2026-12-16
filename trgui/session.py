@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import OrderedDict
 import copy
 from functools import wraps
+from threading import Event
 import hashlib
 import json
 import math
@@ -171,6 +172,7 @@ class Session(QObject):
         self._proc: OrderedDict = OrderedDict()
         self.fits: dict = {}           # id(entry) -> (settings, FitResult)
         self.globals: dict = {}        # id(entry) -> (settings, GlobalResult)
+        self._pending_selection = None
         self._reset_cursor()
         self._pool = QThreadPool.globalInstance()
         self._tasks = set()
@@ -193,7 +195,13 @@ class Session(QObject):
     def name_of(self, entry: Entry) -> str:
         return entry.meta.get('name') or Path(entry.source).stem
 
+    def _cancel_selection(self):
+        if self._pending_selection is not None:
+            self._pending_selection.set()
+            self._pending_selection = None
+
     def _reset_cursor(self):
+        self._cancel_selection()
         self.cursor = (None, None)
         self.cursor_shown = False
         self.fit_center = None
@@ -206,14 +214,62 @@ class Session(QObject):
             self.index = index
             self.currentChanged.emit()
 
+    def request_current(self, index):
+        # Keep displaying the old entry until the new selection is ready.
+        self._cancel_selection()
+        if index == self.index:
+            return
+        entry = self.entries[index]
+        key = self._processed_key(entry)
+        raw_key = self._raw_key(entry)
+        if key in self._proc and raw_key in self._raw:
+            self.set_current(index)
+            return
+        token = self._pending_selection = Event()
+        raw = self._raw.get(raw_key)
+        processed = self._proc.get(key)
+        path = entry.path(self.project.base)
+        options = copy.deepcopy(entry.import_options)
+        importer, name = entry.importer, self.name_of(entry)
+        meta = {k: v for k, v in entry.meta.items() if v not in (None, '')}
+        recipe = self.recipe(entry)
+
+        def work():
+            data = raw if raw is not None else self.read_source(path, importer, options, token)
+            result = processed
+            if result is None:
+                view = data.with_(meta={**data.meta, **meta}, name=name)
+                result = recipe.apply(view, cancel=token)
+                _ = result.z
+            return data, result
+
+        def finish(pair=None, error=None):
+            if self._pending_selection is not token:
+                return
+            self._pending_selection = None
+            if error or index >= len(self.entries) or self.entries[index] is not entry or key != self._processed_key(entry):
+                self.message.emit(error or '数据已改变，请重新选择')
+                self.entriesChanged.emit()
+                return
+            data, result = pair
+            self.cache_raw(raw_key, data)
+            self.cache_processed(key, result)
+            self.set_current(index)
+
+        self.run_async('读取并处理 ' + name, work, finish, lambda msg: finish(error=msg), report_failure=False)
+
+    def _raw_key(self, entry):
+        path = entry.path(self.project.base)
+        return (str(path), str(_stat(path)), entry.importer,
+                json.dumps(entry.import_options, sort_keys=True, ensure_ascii=False))
+
     def raw(self, entry: Entry | None = None):
         entry = entry or self.entry
         if entry is None:
             return None
         path = entry.path(self.project.base)
         # the file's size and time are in the key, so a file replaced on disk is read again
-        key = (str(path), str(_stat(path)), entry.importer,
-               json.dumps(entry.import_options, sort_keys=True, ensure_ascii=False))
+        key = self._raw_key(entry)
         if key in self._raw:
             ds = self._raw[key]
             self._raw.move_to_end(key)
@@ -231,15 +287,17 @@ class Session(QObject):
             raise ValueError('读取期间文件发生变化，请重新读取')
         return ds.with_(meta={**ds.meta, 'source_stat_at_read': stamp})
 
+    @staticmethod
+    def _bytes(data):
+        arrays = [data.t, data.wl, data.data, data.round_used, *data.aux.values(), vars(data).get('z')]
+        return sum(getattr(v, 'nbytes', 0) for v in arrays)
+
     def cache_raw(self, key, ds):
-        def size(data):
-            arrays = [data.t, data.wl, data.data, data.round_used, *data.aux.values()]
-            return sum(getattr(v, 'nbytes', 0) for v in arrays)
         self._raw[key] = ds
         self._raw.move_to_end(key)
-        total = sum(size(item) for item in self._raw.values())
+        total = sum(self._bytes(item) for item in self._raw.values())
         while total > max(0, self.raw_cache_bytes) and self._raw:
-            total -= size(self._raw.popitem(last=False)[1])
+            total -= self._bytes(self._raw.popitem(last=False)[1])
 
     def accept_import(self, entry, ds, importer, options):
         stamp = _stat(entry.path(self.project.base))
@@ -256,18 +314,28 @@ class Session(QObject):
         entry = entry or self.entry
         return entry.effective_recipe(self.project.templates)
 
-    def processed(self, upto: int | None = None, skip=(), entry: Entry | None = None):
+    def _processed_key(self, entry, upto=None, skip=()):
+        return (id(entry), self.data_key(entry), entry.importer, json.dumps(entry.import_options, sort_keys=True),
+                self.recipe(entry).to_json(), json.dumps(entry.meta, sort_keys=True, ensure_ascii=False, default=str),
+                upto, tuple(skip))
+
+    def processed(self, upto: int | None = None, skip=(), entry: Entry | None = None, *, cancel=None):
         entry = entry or self.entry
         if entry is None:
             return None
-        recipe = self.recipe(entry)
-        key = (id(entry), self.data_key(entry), entry.importer, json.dumps(entry.import_options, sort_keys=True), recipe.to_json(),
-               json.dumps(entry.meta, sort_keys=True, ensure_ascii=False, default=str), upto, tuple(skip))
+        key = self._processed_key(entry, upto, skip)
         if key not in self._proc:
-            self._proc[key] = recipe.apply(self.raw(entry), upto=upto, skip=skip)
-            while len(self._proc) > 24:
-                self._proc.popitem(last=False)
+            result = self.recipe(entry).apply(self.raw(entry), upto=upto, skip=skip, cancel=cancel)
+            self.cache_processed(key, result)
+        self._proc.move_to_end(key)
         return self._proc[key]
+
+    def cache_processed(self, key, ds):
+        self._proc[key] = ds
+        self._proc.move_to_end(key)
+        total = sum(self._bytes(v) for v in self._proc.values())
+        while len(self._proc) > 1 and (len(self._proc) > 24 or total > self.raw_cache_bytes):
+            total -= self._bytes(self._proc.popitem(last=False)[1])
 
     def data_key(self, entry: Entry, extra=None) -> str:
         """Changes when anything that feeds the entry's data changes (for 'needs regenerating'): the source file

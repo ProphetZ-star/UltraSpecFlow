@@ -206,7 +206,12 @@ def apply_response(ds, file=None, min_fraction=0.05):
 
 def round_correlation(ds: Dataset) -> np.ndarray:
     """Pearson correlation of each round with the median of all rounds, over points finite in both."""
-    ref = np.nanmedian(ds.data, axis=0) if ds.n_rounds > 1 else ds.data[0]
+    if ds.n_rounds == 1:
+        ref = ds.data[0]
+    elif np.isfinite(ds.data).all():
+        ref = np.median(ds.data, axis=0)
+    else:
+        ref = np.nanmedian(ds.data, axis=0)
     out = np.full(ds.n_rounds, np.nan)
     for r in range(ds.n_rounds):
         a, b = ds.data[r].ravel(), ref.ravel()
@@ -315,7 +320,26 @@ def _local_scale(dev, window, pool_rounds=False):
     return 1.4826 * np.maximum(local, np.nan_to_num(floor, nan=np.inf))
 
 
-def _narrow(a, size):
+def _round_medians(x):
+    # Sort once per detector point. Removing x moves rank k to k+1 exactly
+    # when x is at or below rank k (ties have identical values).
+    ordered = np.sort(x, axis=0)
+    count = np.sum(~np.isnan(x), axis=0)
+
+    def at(k):
+        return np.take_along_axis(ordered, np.maximum(k, 0)[None], axis=0)[0]
+
+    def without(k):
+        v = at(k)
+        return np.where(x <= v, at(k+1), v)
+
+    ref = (at((count-1)//2) + at(count//2)) / 2
+    mid = without((count-1)//2)
+    others = np.where(count % 2, (without((count-2)//2) + mid) / 2, mid)
+    return ref, np.where(np.isnan(x), ref, others)
+
+
+def _narrow(a, size, *, padded=False, need='both'):
     """The narrow part of `a` along the spectrum (last axis), for spike tests. Returns (resid, peak, around):
       around  the median of the `size - 1` nearest neighbours, the point itself left out (a point that is its
               own median would give a residual of exactly 0, about 1 time in `size`, and drag the noise scale down)
@@ -327,9 +351,22 @@ def _narrow(a, size):
     h, w = size // 2, size - 1
     a = np.asarray(a, float)
     finite = np.isfinite(a)
-    if finite.all():
+    if not padded and finite.all():
         # fast path: footprints centred on the point (2w+1 wide); 'mirror' at the ends makes a missing side a
         # copy of the other side, as below
+        if size == 5:
+            # Median of four via a sorting network. Avoid two rank filters per window.
+            pad = np.pad(a, [(0, 0)] * (a.ndim-1) + [(w, w)], mode='reflect')
+            def four(i, j, k, l):
+                b, c, d, e = (pad[..., m:m+a.shape[-1]] for m in (i, j, k, l))
+                low = np.maximum(np.minimum(b, c), np.minimum(d, e))
+                high = np.minimum(np.maximum(b, c), np.maximum(d, e))
+                return (low + high) / 2
+            around = four(2, 3, 5, 6) if need != 'height' else None
+            if need == 'noise':
+                return a - around, None, around
+            left, right = four(0, 1, 2, 3), four(5, 6, 7, 8)
+            return _peak_parts(a, finite, around, left, right)
         def med(cols):                  # the mean of the two middle values for an even count, as np.median
             fp = np.zeros((1,) * (a.ndim - 1) + (2 * w + 1,), bool); fp[..., cols] = True
             k = len(cols)
@@ -344,10 +381,14 @@ def _narrow(a, size):
             around = np.nanmedian(np.concatenate([win[..., w - h:w], win[..., w + 1:w + 1 + h]], axis=-1), axis=-1)
             left = np.nanmedian(win[..., :w], axis=-1)
             right = np.nanmedian(win[..., w + 1:], axis=-1)
+    return _peak_parts(a, finite, around, left, right)
+
+
+def _peak_parts(a, finite, around, left, right):
     dl, dr = a - left, a - right
     dl = np.where(np.isnan(dl), dr, dl); dr = np.where(np.isnan(dr), dl, dr)        # a missing side: the other
     peak = np.where(np.sign(dl) == np.sign(dr), np.sign(dl) * np.minimum(np.abs(dl), np.abs(dr)), 0.0)
-    return np.where(finite, a - around, np.nan), np.where(finite, peak, np.nan), around
+    return None if around is None else np.where(finite, a - around, np.nan), np.where(finite, peak, np.nan), around
 
 
 def _step_floor(a, size):
@@ -357,11 +398,19 @@ def _step_floor(a, size):
     slope of the nearby flanks, so the curvature of a peak top is not taken for a spike. Centred and short, so
     a peak top a few pixels wide is not judged by the flat tails far away."""
     step = np.abs(np.diff(a, axis=-1, append=a[..., -1:])) / np.sqrt(2)
-    return 1.4826 * median_filter(np.nan_to_num(step), size=(1,) * (a.ndim - 1) + (4 * size + 1,), mode='mirror')
+    # A 1-D sliding median reuses the previous window. Reflect each spectrum
+    # separately before flattening so windows never include an adjacent trace.
+    radius = 2 * size
+    step = np.nan_to_num(step)
+    if radius >= step.shape[-1]:
+        return 1.4826 * median_filter(step, size=(1,) * (a.ndim-1) + (2*radius+1,), mode='mirror')
+    padded = np.pad(step, [(0, 0)] * (step.ndim-1) + [(radius, radius)], mode='reflect')
+    med = median_filter(padded.ravel(), size=2*radius+1).reshape(padded.shape)
+    return 1.4826 * med[..., radius:-radius]
 
 
 @step('despike', '去尖峰', 'quality', size=5, threshold=6.0)
-def despike(ds, size=5, threshold=6.0):
+def despike(ds, size=5, threshold=6.0, *, cancel=None):
     """Replace isolated spikes (cosmic rays, hot pixels) and nothing else. A spike is narrow (one or two pixels
     along the spectrum) and more than `threshold` local robust standard deviations high.
     With three or more rounds in use, height is measured on a point's difference from the median of all rounds
@@ -380,19 +429,26 @@ def despike(ds, size=5, threshold=6.0):
     window = 8 * size + 1
     use = np.flatnonzero(ds.round_used)
     if len(use) >= 3:
-        x = data[use]
-        with _quiet():
-            ref = np.nanmedian(x, axis=0)
-            # leave-one-out: the median of the other rounds (with an odd number of rounds one plain deviation
-            # per point is exactly zero, which would pull the noise scale down)
-            others = np.stack([np.nanmedian(np.delete(x, i, axis=0), axis=0) for i in range(len(use))])
-        _, height, _ = _narrow(x - ref[None], size)
-        noise, _, _ = _narrow(x - others, size)
-        scale = np.maximum(_local_scale(noise, window, pool_rounds=True), _step_floor(x - others, size))
-        spikes = np.isfinite(x) & (np.abs(height) > thr * scale)
-        x[spikes] = others[spikes]
-        data[use] = x
-        replaced, how = int(spikes.sum()), f'rounds compared ({len(use)} in use)'
+        # Only the spectral axis and the round axis interact. Bound scratch
+        # storage by processing complete spectra in independent delay blocks.
+        block = max(1, 600_000 // (len(use)*data.shape[-1]))
+        padded = not all(finite[i].all() for i in use)
+        replaced = 0
+        for start in range(0, data.shape[1], block):
+            if cancel is not None and cancel.is_set():
+                raise InterruptedError('已取消处理')
+            sl = slice(start, start+block)
+            x = data[use, sl]
+            ref, others = _round_medians(x)
+            height = _narrow(x - ref, size, padded=padded, need='height')[1]
+            dev = x - others
+            noise = _narrow(dev, size, padded=padded, need='noise')[0]
+            scale = np.maximum(_local_scale(noise, window, pool_rounds=True), _step_floor(dev, size))
+            spikes = np.isfinite(x) & (np.abs(height) > thr * scale)
+            x[spikes] = others[spikes]
+            data[use, sl] = x
+            replaced += int(spikes.sum())
+        how = f'rounds compared ({len(use)} in use)'
     else:
         resid, height, around = _narrow(data, size)
         scale = np.maximum(_local_scale(resid, window), _step_floor(data, size))
@@ -671,7 +727,7 @@ class Recipe:
             out += [f'{STEPS[n].title} does not apply to {kind}' for n in names if kind not in STEPS[n].kinds]
         return out
 
-    def apply(self, ds: Dataset, upto: int | None = None, skip=()) -> Dataset:
+    def apply(self, ds: Dataset, upto: int | None = None, skip=(), *, cancel=None) -> Dataset:
         """Run the enabled entries in run order (only the first `upto` of them, when given). `skip`: step names
         to leave out, e.g. skip=('svd_denoise',) so fits see the undenoised data."""
         for entry in self.ordered()[:upto]:
@@ -681,7 +737,13 @@ class Recipe:
             if ds.kind not in s.kinds:
                 ds = ds.with_(f'{entry["step"]}: skipped (not for {ds.kind})')
                 continue
-            ds = s.func(ds, **{**s.defaults, **entry.get('params', {})})
+            params = {**s.defaults, **entry.get('params', {})}
+            if cancel is not None:
+                if cancel.is_set():
+                    raise InterruptedError('已取消处理')
+                if s.name == 'despike':
+                    params['cancel'] = cancel
+            ds = s.func(ds, **params)
         return ds
 
     def to_json(self) -> str:

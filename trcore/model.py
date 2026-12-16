@@ -17,6 +17,7 @@ Per-round bookkeeping that steps carry along with the data (in aux, cut and reor
 """
 from __future__ import annotations
 
+from functools import cached_property
 from dataclasses import dataclass, field, replace
 import numpy as np
 
@@ -89,12 +90,17 @@ class Dataset:
         w = np.asarray(self.aux['frame_counts'], float)
         return w if w.shape == self.data.shape[:2] else None
 
-    @property
+    @cached_property
     def z(self) -> np.ndarray:
         """Mean over the rounds in use, ignoring NaN (frame-weighted when round_weights is set); NaN where no
         round has a value."""
         w = self.round_weights
-        return mean_rounds(self.data[self.round_used], None if w is None else w[self.round_used])
+        # A frozen dataset is replaced on every processing change. Its map,
+        # spectra and cursor all share the same mean until then.
+        values = self.data if self.round_used.all() else self.data[self.round_used]
+        z = mean_rounds(values, None if w is None else w[self.round_used])
+        z.setflags(write=False)
+        return z
 
     @property
     def sigma(self) -> np.ndarray | None:

@@ -203,7 +203,10 @@ class Sidebar(QFrame):
     def _pick_data(self, item):
         i = item.data(0, Qt.UserRole)
         if i is not None:
-            self.s.set_current(int(i))
+            self.s.request_current(int(i))
+            if self.s.index != i:
+                # The plots and controls still belong to the previous file.
+                self.refresh_data()
         elif item.childCount():
             fold = item.isExpanded()
             (self._collapsed.add if fold else self._collapsed.discard)(item.text(0))
