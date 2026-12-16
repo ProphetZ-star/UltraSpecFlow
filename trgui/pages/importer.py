@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QFrame
                                QLineEdit, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from trcore.io import load, importer_for
+from trcore.series import batch_group, group_name
 from ..session import source_units, AXES, FIELDS, convert, display, parse_name, point
 from .metadata import CHOICES, MetadataDialog, bare_mode, field_label, filename_prefs, resolve, show_recommendation
 
@@ -710,6 +711,12 @@ class ImportPage(Page):
             self.s.message.emit(str(exc))
             return
         axes = resolve(self.with_kind(pending), choice)
+        # Each import batch of ungrouped data starts as its own group (系列名 '未分组 N') when the project
+        # already has ungrouped data; a 系列名 given in the metadata is kept.
+        batch = batch_group(self.s.entries, self.s.empty_groups)
+        for r, a in zip(pending, axes):
+            if batch and (a not in AXES or point(r['meta'], a) in (None, '')) and not group_name(r['meta']):
+                r['meta']['group'] = batch
         prepared = {r['path']: (r['meta'], a) for r, a in zip(pending, axes)}
         tpl_choice = self.template.currentData()
         self.go.setEnabled(False)

@@ -22,8 +22,9 @@ import numpy as np
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
 from trcore import export
-from trcore.series import (AXES, FIELDS, UNITS, DEFAULT_PATTERN, axis_text, convert, display,
-                           group_entries, kind_key, parse_name, point, suggested)
+from trcore.series import (AXES, FIELDS, UNITS, DEFAULT_PATTERN, axis_text, batch_group, convert, display,
+                           group_entries, group_key, group_names, group_title, kind_key, parse_name, point,
+                           suggested)
 from trcore.peaks import fit_peaks
 from trcore.slices import spectrum
 from trcore.fit import fit_rounds
@@ -173,6 +174,7 @@ class Session(QObject):
         self._proc: OrderedDict = OrderedDict()
         self.fits: dict = {}           # id(entry) -> (settings, FitResult)
         self.globals: dict = {}        # id(entry) -> (settings, GlobalResult)
+        self.empty_groups: list = []   # 系列名 of series made in the sidebar that hold no data yet (not saved)
         self._pending_selection = None
         self._reset_cursor()
         self._pool = QThreadPool.globalInstance()
@@ -889,6 +891,39 @@ class Session(QObject):
             self.entriesChanged.emit()
             self.figuresChanged.emit()
 
+    def move_to_group(self, index, key):
+        """Put a dataset in the sidebar group `key` (see trcore.series.group_key) by setting its 系列名 and series
+        axis. Returns '' or, when its other conditions keep it out of that group, why."""
+        e = self.entries[index]
+        axis, kind, constants = key
+        name = dict(constants).get('group', '')
+        meta = {k: v for k, v in e.meta.items() if k != 'group'}
+        if name:
+            meta['group'] = name
+        trial = copy.copy(e)
+        trial.meta, trial.series = meta, axis
+        trial.series_value = e.series_value if axis == e.series else None
+        got = group_key(trial)[0]
+        if got == key:
+            self.update_metadata([(e, meta, axis)])
+            return ''
+        title = group_title(key)
+        if kind != kind_key(e):
+            why = '数据类型或信号不同'
+        elif not got[0]:
+            why = f'这份数据没有{AXES[axis][1]}'
+        else:
+            want, have = dict(constants), dict(got[2])
+            why = '、'.join(FIELDS[k] for k in FIELDS if want.get(k) != have.get(k)) + '不同'
+        return f'不能放进“{title}”：{why}。可在 分析 → 系列汇总 → 元数据 中修改。'
+
+    def new_group_name(self):
+        used = group_names(self.entries) | set(self.empty_groups)
+        n = 1
+        while f'新系列 {n}' in used:
+            n += 1
+        return f'新系列 {n}'
+
     series_trend = staticmethod(export.series_trend)
 
     @staticmethod
@@ -1198,6 +1233,7 @@ class Session(QObject):
         self.index, self.dirty = -1, False
         self._reset_cursor()
         self._raw.clear(); self._proc.clear(); self.fits.clear(); self.globals.clear()
+        self.empty_groups.clear()
         self.entriesChanged.emit(); self.currentChanged.emit(); self.figuresChanged.emit()
 
     def open_project(self, path):
@@ -1210,6 +1246,7 @@ class Session(QObject):
         self.dirty = False
         self._reset_cursor()
         self._raw.clear(); self._proc.clear(); self.fits.clear(); self.globals.clear()
+        self.empty_groups.clear()
         self.entriesChanged.emit(); self.currentChanged.emit(); self.figuresChanged.emit()
         return project.check()
 

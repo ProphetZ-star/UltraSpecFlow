@@ -241,25 +241,65 @@ def kind_key(entry):
             signal.get('name', 'ΔA'), signal.get('unit', 'mOD'))
 
 
+UNGROUPED = '未分组'
+
+
+def group_name(meta):
+    """The 系列名 of a dataset ('' for none; the name 未分组 is the plain ungrouped group)."""
+    name = display(meta.get('group'))
+    return '' if name == UNGROUPED else name
+
+
+def group_key(e, override=None):
+    """((axis, kind, constants), point value) of the group an entry falls in. Data without a series axis (or
+    without a value on it) are ungrouped; ungrouped data with a 系列名 form a group of that name."""
+    axis = e.series if override is None else override
+    value = point(e.meta, axis)
+    if value is None and axis == e.series:
+        value = e.series_value
+    if axis not in AXES or value in ('', None):
+        name = group_name(e.meta)
+        return ('', (), (('group', name),) if name else ()), None
+    constants = tuple((k, display(e.meta[k])) for k in CONDITIONS
+                      if k != AXES[axis][0] and e.meta.get(k) not in ('', None))
+    return (axis, kind_key(e), constants), value
+
+
+def group_title(key):
+    axis, kind, constants = key
+    if not axis:
+        return dict(constants).get('group') or UNGROUPED
+    fields = [v + UNITS.get(k, '') for k, v in constants]
+    if kind[0] == 'matrix' and (kind[2], kind[3]) != ('ΔA', 'mOD'):
+        fields.insert(0, f'{kind[2]} {kind[3]}'.strip())
+    return ' · '.join([AXES[axis][1] + '系列', kind[1], *fields])
+
+
+def group_names(entries):
+    return {dict(group_key(e)[0][2]).get('group', '') for e in entries} - {''}
+
+
+def batch_group(entries, taken=()):
+    """The 系列名 for the ungrouped data of a new import batch: none while no data are in the plain 未分组 group,
+    else the first free '未分组 N' (N ≥ 2), so each batch starts as its own group."""
+    if not any(group_key(e)[0] == ('', (), ()) for e in entries):
+        return ''
+    used = group_names(entries) | set(taken)
+    n = 2
+    while f'{UNGROUPED} {n}' in used:
+        n += 1
+    return f'{UNGROUPED} {n}'
+
+
 def group_entries(entries, override=None):
     """Each point retains its original index. A view never copies an Entry or its data."""
     groups = {}
     for i, e in enumerate(entries):
-        axis = e.series if override is None else override
-        value = point(e.meta, axis)
-        if value is None and axis == e.series:
-            value = e.series_value
-        if axis not in AXES or value in ('', None):
-            axis, value = '', None
-        constants = tuple((k, display(e.meta[k])) for k in CONDITIONS
-                          if axis and k != AXES[axis][0] and e.meta.get(k) not in ('', None))
-        key = (axis, kind_key(e) if axis else (), constants)
+        key, value = group_key(e, override)
         groups.setdefault(key, []).append((i, value))
-    for (axis, kind, constants), items in groups.items():
-        fields = [v + UNITS.get(k, '') for k, v in constants]
-        if axis and kind[0] == 'matrix' and (kind[2], kind[3]) != ('ΔA', 'mOD'):
-            fields.insert(0, f'{kind[2]} {kind[3]}'.strip())
-        title = ' · '.join([AXES[axis][1] + '系列', kind[1], *fields]) if axis else '未分组'
+    for key, items in groups.items():
+        axis = key[0]
+        title = group_title(key)
         def order(pair):
             v = pair[1]
             return (0, float(v)) if isinstance(v, (int,float)) or str(v).isdigit() else (1, str(v))

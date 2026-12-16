@@ -7,7 +7,8 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont
-from PySide6.QtWidgets import (QFrame, QLabel, QMenu, QSizePolicy, QStyleFactory, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QSplitter,
+from PySide6.QtWidgets import (QAbstractItemView, QFrame, QInputDialog, QLabel, QLineEdit, QMenu, QSizePolicy,
+                               QStyleFactory, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QSplitter,
                                QWidget, QHBoxLayout, QMessageBox)
 
 from trcore.steps import STAGES, STAGE_TITLES, STEPS, STEP_ORDER
@@ -15,7 +16,49 @@ from trcore.steps import STAGES, STAGE_TITLES, STEPS, STEP_ORDER
 from . import style
 from .widgets import Segmented, label
 
-from .session import AXES, display, group_entries
+from .session import AXES, display, group_entries, group_key
+
+GROUP_KEY = Qt.UserRole + 1          # a group title's (axis, kind, constants), as trcore.series.group_key gives
+
+
+class DataTree(QTreeWidget):
+    """The datasets, grouped. A dataset dragged onto a group (or onto a dataset in it) is reported by `dropped`
+    (dataset index, group key); the tree itself does not move anything, the session regroups and it is rebuilt."""
+    dropped = Signal(int, object)
+
+    def __init__(self):
+        super().__init__()
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDropIndicatorShown(True)
+        self.setDragDropMode(QAbstractItemView.InternalMove)
+
+    @staticmethod
+    def group_of(item):
+        while item is not None and item.data(0, GROUP_KEY) is None:
+            item = item.parent()
+        return item
+
+    def dragMoveEvent(self, ev):
+        super().dragMoveEvent(ev)
+        group = self.group_of(self.itemAt(ev.position().toPoint()))
+        source = self.currentItem()
+        if group is None or source is None or source.data(0, Qt.UserRole) is None or source.parent() is group:
+            ev.ignore()
+        else:
+            ev.setDropAction(Qt.MoveAction)
+            ev.accept()
+
+    def dropEvent(self, ev):
+        group = self.group_of(self.itemAt(ev.position().toPoint()))
+        source = self.currentItem()
+        ev.setDropAction(Qt.IgnoreAction)
+        ev.accept()
+        if group is None or source is None or source.data(0, Qt.UserRole) is None or source.parent() is group:
+            return
+        index, key = int(source.data(0, Qt.UserRole)), group.data(0, GROUP_KEY)
+        # Rebuild the tree after the drop has finished.
+        QTimer.singleShot(0, lambda: self.dropped.emit(index, key))
 
 
 def step_detail(step: str, p: dict, wl_unit: str = 'nm') -> str:
@@ -114,7 +157,8 @@ class Sidebar(QFrame):
         data_body = _section(split, '数据')
         self.empty_data = label('请在“导入”页添加数据', 'sidebarHint', wrap=True)
         data_body.addWidget(self.empty_data)
-        self.data = QTreeWidget(); self.data.setObjectName('dataTree')
+        self.data = DataTree(); self.data.setObjectName('dataTree')
+        self.data.dropped.connect(self._move)
         self.data.setHeaderHidden(True); self.data.setIndentation(10)
         # The Windows 11 style paints the indent of a hovered or selected row as a separate block with a blue
         # marker (it looks like a checkbox); Fusion follows the stylesheet: one band per row.
@@ -178,19 +222,32 @@ class Sidebar(QFrame):
     def refresh_data(self):
         self._rebuilding = True          # selecting the current file would otherwise unfold its group
         self.data.clear()
-        for axis, title, items in group_entries(self.s.entries):
+        groups = list(group_entries(self.s.entries))
+        named = {title for axis, title, _ in groups if not axis}
+        self.s.empty_groups[:] = [n for n in self.s.empty_groups if n not in named]
+        for name in self.s.empty_groups:
+            groups.append(('', name, []))
+        for axis, title, items in groups:
             g = QTreeWidgetItem([title])
             g.setToolTip(0, title)
-            g.setFlags(Qt.ItemIsEnabled)
+            g.setFlags(Qt.ItemIsEnabled | Qt.ItemIsDropEnabled)
+            g.setData(0, GROUP_KEY, group_key(self.s.entries[items[0][0]])[0] if items
+                      else ('', (), (('group', title),)))
             g.setForeground(0, QBrush(QColor(style.TEXT_2)))
             f = g.font(0); f.setPointSizeF(8.5); g.setFont(0, f)
             self.data.addTopLevelItem(g)
+            if not items:
+                hint = QTreeWidgetItem(['把数据拖到这里'])
+                hint.setFlags(Qt.ItemIsEnabled | Qt.ItemIsDropEnabled)
+                hint.setForeground(0, QBrush(QColor(style.TEXT_3)))
+                g.addChild(hint)
             for i, value in items:
                 e = self.s.entries[i]
                 prefix = f'{display(value)} {AXES[axis][2]}  ·  ' if axis else ''
                 it = QTreeWidgetItem([prefix + self.s.name_of(e)])
                 it.setData(0, Qt.UserRole, i)
-                it.setToolTip(0, e.source)
+                it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled | Qt.ItemIsDropEnabled)
+                it.setToolTip(0, e.source + '\n拖到其他系列可以改变分组')
                 g.addChild(it)
                 if i == self.s.index:
                     self.data.setCurrentItem(it)
@@ -212,12 +269,34 @@ class Sidebar(QFrame):
             (self._collapsed.add if fold else self._collapsed.discard)(item.text(0))
             item.setExpanded(not fold)
 
+    def _move(self, index, key):
+        problem = self.s.move_to_group(index, key)
+        if problem:
+            self.s.message.emit(problem)
+
+    def new_group(self):
+        name, ok = QInputDialog.getText(self, '新建系列', '系列名（之后把数据拖进这个系列）',
+                                        QLineEdit.Normal, self.s.new_group_name())
+        name = name.strip()
+        if not ok or not name:
+            return
+        titles = {self.data.topLevelItem(k).text(0) for k in range(self.data.topLevelItemCount())}
+        if name in titles or name == '未分组':
+            self.s.message.emit(f'已有名为“{name}”的系列')
+            return
+        self.s.empty_groups.append(name)
+        self.refresh_data()
+
     def _data_menu(self, pos):
         item = self.data.itemAt(pos)
         if item is None:
+            m = QMenu(self)
+            new = m.addAction('新建系列…')
+            if m.exec(self.data.viewport().mapToGlobal(pos)) == new:
+                self.new_group()
             return
         if item.data(0, Qt.UserRole) is None:
-            self._group_menu(item, pos)
+            self._group_menu(DataTree.group_of(item), pos)
             return
         i = int(item.data(0, Qt.UserRole))
         m = QMenu(self)
@@ -238,6 +317,11 @@ class Sidebar(QFrame):
         indices = [int(item.child(k).data(0, Qt.UserRole)) for k in range(item.childCount())
                    if item.child(k).data(0, Qt.UserRole) is not None]
         if not indices:
+            m = QMenu(self)
+            drop = m.addAction('删除这个空系列')
+            if m.exec(self.data.viewport().mapToGlobal(pos)) == drop and item.text(0) in self.s.empty_groups:
+                self.s.empty_groups.remove(item.text(0))
+                self.refresh_data()
             return
         m = QMenu(self)
         rm = m.addAction(f'从项目移除整组（{len(indices)} 份数据，原始文件不动）')
