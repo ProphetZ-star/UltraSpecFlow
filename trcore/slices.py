@@ -50,7 +50,8 @@ def kinetics(ds: Dataset, center: float, half_width: float = 2.0) -> dict:
                 label=f'{center:g} {ds.wl_unit}')
 
 
-def spectrum(ds: Dataset, delay: float, rel_width: float = 0.05, min_half_width: float = 0.0) -> dict:
+def spectrum(ds: Dataset, delay: float, rel_width: float = 0.05, min_half_width: float = 0.0, *,
+             with_sigma: bool = True) -> dict:
     """Mean over delays within delay ± max(rel_width·|delay|, min_half_width) (at least the nearest delay).
     sigma: each round's spectrum is averaged over the window first, then the between-round standard error is
     taken, so an offset shared by a round's delays is not treated as independent noise."""
@@ -60,9 +61,12 @@ def spectrum(ds: Dataset, delay: float, rel_width: float = 0.05, min_half_width:
     if not rows.any():
         rows = np.zeros(len(ds.t), bool); rows[nearest(ds.t, delay)] = True
     with _quiet():
-        per_round = np.nanmean(ds.data[:, rows], axis=1)               # (nr, nw)
+        sigma = None
+        if with_sigma:
+            per_round = np.nanmean(ds.data[:, rows], axis=1)
+            sigma = se_rounds(per_round[ds.round_used])
         y = np.nanmean(ds.z[rows], axis=0)
-    return dict(wl=ds.wl, y=y, sigma=se_rounds(per_round[ds.round_used]), delay=float(ds.t[rows].mean()),
+    return dict(wl=ds.wl, y=y, sigma=sigma, delay=float(ds.t[rows].mean()),
                 rows=int(rows.sum()), label=f'{delay:g} {ds.t_unit}')
 
 

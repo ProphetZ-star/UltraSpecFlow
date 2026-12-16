@@ -111,7 +111,8 @@ def fix_bad_pixels(ds, threshold=8.0):
     wavelength between the nearest good columns on either side (the nearest good one at an end)."""
     use = np.asarray(ds.round_used, bool)
     with _quiet():
-        mean = np.nanmean(ds.data[use].reshape(-1, len(ds.wl)), axis=0)
+        values = ds.data if use.all() else ds.data[use]
+        mean = np.nanmean(values.reshape(-1, len(ds.wl)), axis=0)
     bad = set(_bad_columns(mean, threshold))
     if 'background' in ds.aux:
         bad |= set(_bad_columns(np.asarray(ds.aux['background'], float), threshold))
@@ -123,10 +124,26 @@ def fix_bad_pixels(ds, threshold=8.0):
     gw = ds.wl[good][order]
 
     def repair(a):                      # last axis = columns
-        a = np.array(a, float, copy=True)
+        a = np.array(a, float, copy=True, order='C')
         flat = a.reshape(-1, a.shape[-1])
-        for row in flat:
-            row[bad] = np.interp(ds.wl[bad], gw, row[good][order])
+        cols = good[order]
+        if not len(gw) or not np.isfinite(ds.wl).all() or np.any(np.diff(gw) <= 0):
+            for row in flat:
+                row[bad] = np.interp(ds.wl[bad], gw, row[cols])
+            return a
+        # The bracketing detectors are identical for every frame.
+        for j in bad:
+            x = ds.wl[j]
+            i = np.searchsorted(gw, x)
+            if i == 0 or i == len(gw):
+                flat[:, j] = flat[:, cols[0 if i == 0 else -1]]
+                continue
+            lo, hi = flat[:, cols[i-1]], flat[:, cols[i]]
+            with np.errstate(invalid='ignore', over='ignore'):
+                y = lo + (hi - lo) / (gw[i] - gw[i-1]) * (x - gw[i-1])
+            for r in np.flatnonzero(~np.isfinite(y)):
+                y[r] = np.interp(x, gw[i-1:i+1], flat[r, cols[i-1:i+1]])
+            flat[:, j] = y
         return a
 
     aux = dict(ds.aux)
@@ -206,18 +223,40 @@ def apply_response(ds, file=None, min_fraction=0.05):
 
 def round_correlation(ds: Dataset) -> np.ndarray:
     """Pearson correlation of each round with the median of all rounds, over points finite in both."""
-    if ds.n_rounds == 1:
-        ref = ds.data[0]
-    elif np.isfinite(ds.data).all():
-        ref = np.median(ds.data, axis=0)
-    else:
-        ref = np.nanmedian(ds.data, axis=0)
-    out = np.full(ds.n_rounds, np.nan)
-    for r in range(ds.n_rounds):
-        a, b = ds.data[r].ravel(), ref.ravel()
-        ok = np.isfinite(a) & np.isfinite(b)
-        if ok.sum() > 2 and np.std(a[ok]) > 0 and np.std(b[ok]) > 0:
-            out[r] = float(np.corrcoef(a[ok], b[ok])[0, 1])
+    return ds.round_correlations.copy()
+
+
+def _round_reference(data):
+    # Use contiguous sample vectors for median selection. Only columns
+    # containing NaN require the more expensive missing-value reduction.
+    flat = data.reshape(len(data), -1)
+    ref = np.empty(flat.shape[1])
+    for start in range(0, len(ref), 8192):
+        chunk = flat[:, start:start+8192].T.copy()
+        missing = np.isnan(chunk).any(axis=1)
+        with _quiet():
+            part = ref[start:start+len(chunk)]
+            if missing.any():
+                part[missing] = np.nanmedian(chunk[missing], axis=1)
+            part[~missing] = np.median(chunk[~missing], axis=1, overwrite_input=True)
+    return ref
+
+
+def _correlations(data):
+    flat = data.reshape(len(data), -1)
+    ref = _round_reference(data)
+    out = np.full(len(data), np.nan)
+    valid = np.isfinite(ref)
+    for r, row in enumerate(flat):
+        ok = valid & np.isfinite(row)
+        if ok.sum() <= 2:
+            continue
+        a, b = (row, ref) if ok.all() else (row[ok], ref[ok])
+        a, b = a - a.mean(), b - b.mean()
+        # Avoid starting a threaded BLAS matrix product for each two-row covariance.
+        aa, ab, bb = (np.einsum('i,i->', x, y) for x, y in ((a, a), (a, b), (b, b)))
+        if aa > 0 and bb > 0:
+            out[r] = np.clip(ab / np.sqrt(aa) / np.sqrt(bb), -1, 1)
     return out
 
 
@@ -232,6 +271,15 @@ def select_rounds(ds, rounds=None, min_correlation=None):
     unmet = None
     unknown = 0
     if min_correlation is not None and ds.n_rounds > 1:
+        # Different dot-product reductions can differ at the last bits.
+        # At a selection boundary retain the previous np.corrcoef decision.
+        close = np.flatnonzero(np.isclose(corr, float(min_correlation), atol=1e-12, rtol=0))
+        if close.size:
+            ref = _round_reference(ds.data)
+            for i in close:
+                row = ds.data[i].ravel()
+                ok = np.isfinite(row) & np.isfinite(ref)
+                corr[i] = np.corrcoef(row[ok], ref[ok])[0, 1]
         finite = np.isfinite(corr)
         keep = used & finite & (corr >= float(min_correlation))
         unknown = int((used & ~finite).sum())
@@ -339,6 +387,12 @@ def _round_medians(x):
     return ref, np.where(np.isnan(x), ref, others)
 
 
+def _median_four(b, c, d, e):
+    low = np.maximum(np.minimum(b, c), np.minimum(d, e))
+    high = np.minimum(np.maximum(b, c), np.maximum(d, e))
+    return (low + high) / 2
+
+
 def _narrow(a, size, *, padded=False, need='both'):
     """The narrow part of `a` along the spectrum (last axis), for spike tests. Returns (resid, peak, around):
       around  the median of the `size - 1` nearest neighbours, the point itself left out (a point that is its
@@ -351,36 +405,47 @@ def _narrow(a, size, *, padded=False, need='both'):
     h, w = size // 2, size - 1
     a = np.asarray(a, float)
     finite = np.isfinite(a)
-    if not padded and finite.all():
-        # fast path: footprints centred on the point (2w+1 wide); 'mirror' at the ends makes a missing side a
-        # copy of the other side, as below
-        if size == 5:
-            # Median of four via a sorting network. Avoid two rank filters per window.
-            pad = np.pad(a, [(0, 0)] * (a.ndim-1) + [(w, w)], mode='reflect')
-            def four(i, j, k, l):
-                b, c, d, e = (pad[..., m:m+a.shape[-1]] for m in (i, j, k, l))
-                low = np.maximum(np.minimum(b, c), np.minimum(d, e))
-                high = np.minimum(np.maximum(b, c), np.maximum(d, e))
-                return (low + high) / 2
-            around = four(2, 3, 5, 6) if need != 'height' else None
-            if need == 'noise':
-                return a - around, None, around
-            left, right = four(0, 1, 2, 3), four(5, 6, 7, 8)
-            return _peak_parts(a, finite, around, left, right)
-        def med(cols):                  # the mean of the two middle values for an even count, as np.median
-            fp = np.zeros((1,) * (a.ndim - 1) + (2 * w + 1,), bool); fp[..., cols] = True
+    # Keep the original edge convention across all blocks of an acquisition.
+    # With missing data use shorter windows at the ends, otherwise mirror.
+    sparse = padded or not finite.all()
+    if sparse or size == 5:
+        mode = dict(constant_values=np.nan) if sparse else dict(mode='reflect')
+        pad = np.pad(a, [(0, 0)] * (a.ndim-1) + [(w, w)], **mode)
+
+        def med(offsets):
+            cols = [pad[..., m:m+a.shape[-1]] for m in offsets]
+            if len(cols) == 4:
+                result = _median_four(*cols)
+                if not sparse:
+                    return result
+                missing = np.isnan(result)
+            else:
+                missing = np.isnan(cols[0])
+                for col in cols[1:]:
+                    missing |= np.isnan(col)
+                result = np.empty_like(a)
+                if not missing.all():
+                    values = np.stack([col[~missing] for col in cols], axis=-1)
+                    result[~missing] = np.median(values, axis=-1, overwrite_input=True)
+            if missing.any():
+                with _quiet():
+                    values = np.stack([col[missing] for col in cols], axis=-1)
+                    result[missing] = np.nanmedian(values, axis=-1, overwrite_input=True)
+            return result
+    else:
+        def med(cols):
+            fp = np.zeros((1,) * (a.ndim - 1) + (2 * w + 1,), bool)
+            fp[..., cols] = True
             k = len(cols)
             upper = rank_filter(a, k // 2, footprint=fp, mode='mirror')
             return upper if k % 2 else (upper + rank_filter(a, k // 2 - 1, footprint=fp, mode='mirror')) / 2
+
+    around = None
+    if need != 'height':
         around = med(list(range(w - h, w)) + list(range(w + 1, w + 1 + h)))
-        left, right = med(list(range(w))), med(list(range(w + 1, 2 * w + 1)))
-    else:
-        pad = np.pad(a, [(0, 0)] * (a.ndim - 1) + [(w, w)], constant_values=np.nan)
-        win = np.lib.stride_tricks.sliding_window_view(pad, 2 * w + 1, axis=-1)   # (..., n, 2w+1), centre at w
-        with _quiet():
-            around = np.nanmedian(np.concatenate([win[..., w - h:w], win[..., w + 1:w + 1 + h]], axis=-1), axis=-1)
-            left = np.nanmedian(win[..., :w], axis=-1)
-            right = np.nanmedian(win[..., w + 1:], axis=-1)
+        if need == 'noise':
+            return np.where(finite, a - around, np.nan), None, around
+    left, right = med(list(range(w))), med(list(range(w + 1, 2 * w + 1)))
     return _peak_parts(a, finite, around, left, right)
 
 

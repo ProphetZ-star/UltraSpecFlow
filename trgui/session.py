@@ -18,6 +18,7 @@ from pathlib import Path
 import time
 import traceback
 
+import numpy as np
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
 from trcore import export
@@ -232,14 +233,17 @@ class Session(QObject):
         options = copy.deepcopy(entry.import_options)
         importer, name = entry.importer, self.name_of(entry)
         meta = {k: v for k, v in entry.meta.items() if v not in (None, '')}
-        recipe = self.recipe(entry)
+        plan = self._plan(entry)
+        budget = self.raw_cache_bytes
+        cache = OrderedDict()
 
         def work():
             data = raw if raw is not None else self.read_source(path, importer, options, token)
             result = processed
             if result is None:
                 view = data.with_(meta={**data.meta, **meta}, name=name)
-                result = recipe.apply(view, cancel=token)
+                result = Session._evaluate(plan, cache, lambda: view,
+                                           lambda k, d: Session._store_result(cache, k, d, budget), token)
                 _ = result.z
             return data, result
 
@@ -253,6 +257,8 @@ class Session(QObject):
                 return
             data, result = pair
             self.cache_raw(raw_key, data)
+            for prefix, ds in cache.items():
+                self.cache_processed(prefix, ds)
             self.cache_processed(key, result)
             self.set_current(index)
 
@@ -314,28 +320,142 @@ class Session(QObject):
         entry = entry or self.entry
         return entry.effective_recipe(self.project.templates)
 
+    def _plan(self, entry, upto=None, skip=()):
+        # Only actual operations belong in the key. A change to a later
+        # operation must not invalidate earlier intermediates.
+        steps = [e for e in self.recipe(entry).ordered()[:upto]
+                 if e.get('enabled', True) and e['step'] not in skip]
+        base = (id(entry), self._raw_key(entry), self.name_of(entry),
+                json.dumps(entry.meta, sort_keys=True, ensure_ascii=False, default=str))
+        parts = []
+        for step in steps:
+            obj = _plain(step)
+            parts.append(json.dumps([obj, [_stat(f) for f in _files_in(obj)]], sort_keys=True))
+        return copy.deepcopy(steps), (base, tuple(parts))
+
     def _processed_key(self, entry, upto=None, skip=()):
-        return (id(entry), self.data_key(entry), entry.importer, json.dumps(entry.import_options, sort_keys=True),
-                self.recipe(entry).to_json(), json.dumps(entry.meta, sort_keys=True, ensure_ascii=False, default=str),
-                upto, tuple(skip))
+        return self._plan(entry, upto, skip)[1]
+
+    @staticmethod
+    def _evaluate(plan, cache, get_raw, store, cancel):
+        steps, (base, parts) = plan
+        if (base, parts) in cache:
+            cache.move_to_end((base, parts))
+            return cache[base, parts]
+        for start in range(len(parts)-1, 0, -1):
+            key = base, parts[:start]
+            if key in cache:
+                ds = cache[key]
+                cache.move_to_end(key)
+                break
+        else:
+            start = 0
+            ds = get_raw()
+            if not steps:
+                ds = Recipe().apply(ds, cancel=cancel)
+                store((base, parts), ds)
+        for i in range(start, len(steps)):
+            ds = Recipe([steps[i]]).apply(ds, cancel=cancel)
+            store((base, parts[:i+1]), ds)
+        return ds
 
     def processed(self, upto: int | None = None, skip=(), entry: Entry | None = None, *, cancel=None):
         entry = entry or self.entry
         if entry is None:
             return None
-        key = self._processed_key(entry, upto, skip)
-        if key not in self._proc:
-            result = self.recipe(entry).apply(self.raw(entry), upto=upto, skip=skip, cancel=cancel)
-            self.cache_processed(key, result)
-        self._proc.move_to_end(key)
-        return self._proc[key]
+        plan = self._plan(entry, upto, skip)
+        return self._evaluate(plan, self._proc, lambda: self.raw(entry), self.cache_processed, cancel)
+
+    @classmethod
+    def _store_result(cls, cache, key, ds, budget):
+        cache[key] = ds
+        cache.move_to_end(key)
+        # Steps such as round selection share the input matrix. Count each
+        # allocation once, including views retaining their parent matrix.
+        seen = set()
+        total = 0
+        for rank, k in enumerate(reversed(list(cache))):
+            item = cache[k]
+            for arr in (item.t, item.wl, item.data, item.round_used, *item.aux.values(), vars(item).get('z')):
+                while isinstance(getattr(arr, 'base', None), np.ndarray):
+                    arr = arr.base
+                if id(arr) not in seen:
+                    total += getattr(arr, 'nbytes', 0)
+                    seen.add(id(arr))
+            if k != key and (total > budget or rank >= 24):
+                del cache[k]
 
     def cache_processed(self, key, ds):
-        self._proc[key] = ds
-        self._proc.move_to_end(key)
-        total = sum(self._bytes(v) for v in self._proc.values())
-        while len(self._proc) > 1 and (len(self._proc) > 24 or total > self.raw_cache_bytes):
-            total -= self._bytes(self._proc.popitem(last=False)[1])
+        self._store_result(self._proc, key, ds, self.raw_cache_bytes)
+
+    def cached_view(self, upto=None, skip=()):
+        return self._proc.get(self._processed_key(self.entry, upto, skip)) if self.entry else None
+
+    def large_input(self):
+        entry = self.entry
+        if entry is None:
+            return False
+        raw = self._raw.get(self._raw_key(entry))
+        if raw is not None:
+            return raw.data.nbytes >= (8 << 20)
+        # A large source may no longer fit in the raw LRU.
+        stamp = _stat(entry.path(self.project.base))
+        return bool(stamp and (stamp[0] >= (8 << 20) or entry.importer == 'kerr_h5'))
+
+    def prepare_views(self, requests, token, done, failed):
+        """Freeze only relevant prefixes on the GUI thread. Publish on success in the same context."""
+        entry = self.entry
+        plans = [self._plan(entry, upto, skip) for upto, skip in requests]
+        raw_key = self._raw_key(entry)
+        source = self._raw.get(raw_key)
+        path, importer = entry.path(self.project.base), entry.importer
+        options, name = copy.deepcopy(entry.import_options), self.name_of(entry)
+        meta = copy.deepcopy({k: v for k, v in entry.meta.items() if v not in (None, '')})
+        budget = self.raw_cache_bytes
+        cache = OrderedDict()
+        for _, (base, parts) in plans:
+            for n in range(len(parts), -1, -1):
+                key = base, parts[:n]
+                if key in self._proc:
+                    cache[key] = self._proc[key]
+                    break
+
+        def store(key, ds):
+            Session._store_result(cache, key, ds, budget)
+
+        def get_raw():
+            nonlocal source
+            if source is None:
+                source = Session.read_source(path, importer, options, token)
+            return source.with_(meta={**source.meta, **meta}, name=name)
+
+        def work():
+            results = []
+            for plan in plans:
+                if token.is_set():
+                    raise InterruptedError()
+                ds = Session._evaluate(plan, cache, get_raw, store, token)
+                _ = ds.z
+                results.append(ds)
+            return results
+
+        def finish(results=None, error=None):
+            if token.is_set():
+                return
+            if entry is not self.entry or any(plan[1] != self._processed_key(entry, *req)
+                                              for plan, req in zip(plans, requests)):
+                failed('输入已变化，请重新选择')
+                return
+            if error is not None:
+                failed(error)
+                return
+            if source is not None:
+                self.cache_raw(raw_key, source)
+            for key, ds in cache.items():
+                self.cache_processed(key, ds)
+            done(results)
+
+        self.run_async('正在处理数据', work, finish, lambda msg: finish(error=msg), report_failure=False)
 
     def data_key(self, entry: Entry, extra=None) -> str:
         """Changes when anything that feeds the entry's data changes (for 'needs regenerating'): the source file

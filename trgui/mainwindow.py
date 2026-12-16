@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from threading import Event
 
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QIcon, QKeySequence
@@ -91,6 +92,7 @@ class MainWindow(QMainWindow):
         self.s.recipeChanged.connect(self._update_top)
         self.s.message.connect(self.show_message)
         self.s.busyChanged.connect(self._busy)
+        self._waiting = None
         self.current = None
         self.show_page('import')
         self._update_top()
@@ -300,6 +302,8 @@ class MainWindow(QMainWindow):
         page = self.pages[key]
         if key == 'ana' and self.current != key:
             page.stale = True
+        if key != self.current:
+            self._cancel_refresh()
         self.current = key
         self.tab_buttons[key].setChecked(True)
         self.centers.setCurrentWidget(page.center); self.panels.setCurrentWidget(page.panel)
@@ -315,7 +319,15 @@ class MainWindow(QMainWindow):
         self.pages['pre'].select_step(step)
         self.show_page('pre')
 
+    def _cancel_refresh(self):
+        if self._waiting is not None:
+            token, page = self._waiting
+            token.set()
+            self._waiting = None
+            page.stale = True
+
     def _data_changed(self):
+        self._cancel_refresh()
         for p in self.pages.values():
             p.stale = True
         QTimer.singleShot(0, self._refresh_current)    # coalesce bursts of signals into one rebuild
@@ -326,6 +338,40 @@ class MainWindow(QMainWindow):
             return
         page.stale = False
         try:
+            if self.current in ('explore', 'fit', 'ana') and self.s.large_input():
+                requests = [(None, ())]
+                if self.current in ('fit', 'ana') and page.skip_svd.isChecked():
+                    requests.append((None, ('svd_denoise',)))
+                missing = [req for req in requests if self.s.cached_view(*req) is None]
+                if missing:
+                    token = Event()
+                    self._waiting = token, page
+                    page.center.setEnabled(False)
+                    page.panel.setEnabled(False)
+
+                    def finish(results=None, error=None):
+                        if token.is_set():
+                            return
+                        self._waiting = None
+                        if error is not None:
+                            page.stale = True
+                            self.show_message(f'{page.title}：{error}')
+                            return
+                        self._update_top()
+                        self._render_page(page)
+
+                    self.s.prepare_views(missing, token, finish, lambda msg: finish(error=msg))
+                    return
+            self._render_page(page)
+        except Exception as exc:
+            self._cancel_refresh()
+            page.stale = True
+            self.show_message(f'{page.title}：{exc}')
+
+    def _render_page(self, page):
+        try:
+            page.center.setEnabled(True)
+            page.panel.setEnabled(True)
             page.refresh()
         except Exception as exc:          # a bad parameter must not take the window down
             import traceback; traceback.print_exc()
@@ -342,10 +388,15 @@ class MainWindow(QMainWindow):
             # Short: name, grid size and rounds when more than one; the full summary is in the tooltip.
             name = self.s.name_of(e)
             try:
-                ds = self.s.processed()
-                rounds = f' · {ds.n_rounds} 轮' if ds.n_rounds > 1 else ''
-                self.ds_label.setText(f'{name} · {len(ds.t)}×{len(ds.wl)}{rounds}')
-                self.ds_label.setToolTip(f'{name} · {dataset_summary(ds)}\n{e.source}')
+                # A summary must never force a full large recipe evaluation.
+                ds = self.s.cached_view() if self.s.large_input() else self.s.processed()
+                if ds is None:
+                    self.ds_label.setText(f'{name} · 待生成处理结果')
+                    self.ds_label.setToolTip(e.source)
+                else:
+                    rounds = f' · {ds.n_rounds} 轮' if ds.n_rounds > 1 else ''
+                    self.ds_label.setText(f'{name} · {len(ds.t)}×{len(ds.wl)}{rounds}')
+                    self.ds_label.setToolTip(f'{name} · {dataset_summary(ds)}\n{e.source}')
             except Exception as exc:
                 self.ds_label.setText(f'{name} · 处理出错：{exc}')
         name = self.s.project.path.name if self.s.project.path else '未命名项目'

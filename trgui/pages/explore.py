@@ -205,7 +205,8 @@ class ExplorePage(Page):
         full = self.s.processed()
         self._fill_rounds(full)
         self.ds = self._one_round(full)
-        self.view = self.ds.aligned()
+        if previous is not self.ds:
+            self.view = self.ds.aligned()
         if switched:
             self._entry_seen = self.s.entry
             self.s.cursor_shown = False         # new data: no cursor until the map is clicked
@@ -367,18 +368,27 @@ class ExplorePage(Page):
         else:
             self.redraw_curves(preview=(axis, index, value))
 
-    def redraw_curves(self, *_, preview=None):
+    def redraw_curves(self, *_, preview=None, cursor_only=False):
         if self.ds is None:
             return
         dwl, dt = self._widths()
         wl_c, t_c = self.s.cursor
         mode = self.norm.value()
         unit = self.ds.wl_unit
-        self.kin.reset(); self.spec.reset()
+        # Cursor motion leaves pinned curves unchanged except when their
+        # normalization depends on the cursor itself.
+        reuse = cursor_only and mode != 'point' and hasattr(self, '_cursor_items')
+        if reuse:
+            for plot, item in self._cursor_items:
+                plot.removeItem(item)
+        else:
+            self.kin.reset(); self.spec.reset()
+        self._cursor_items = []
         rows = {axis: list(self.s.pin_rows(axis)) for axis in ('wl', 't')}
         # The scene must keep the original drag target until mouse release.
         if preview is None:
-            self.map.set_pins(rows['wl'], rows['t'])
+            if not reuse:
+                self.map.set_pins(rows['wl'], rows['t'])
             shown = self.s.cursor_shown
             self.kin_pins.set_pins(rows['wl'], unit, style.PIN_COLORS, wl_c if shown else None)
             self.spec_pins.set_pins(rows['t'], self.ds.t_unit, style.PIN_COLORS, t_c if shown else None)
@@ -397,19 +407,21 @@ class ExplorePage(Page):
 
         # colours follow the chips (pin_rows, out-of-range pins included), so a chip and its curve match
         for i, (pin, w, valid) in enumerate(rows['wl']):
-            if valid and not pin['hidden']:
+            if not reuse and valid and not pin['hidden']:
                 k = kinetics(self.ds, w, dwl)
                 self.kin.line(k['t'], norm(k['t'], k['y'], t_c), style.PIN_COLORS[i % len(style.PIN_COLORS)], 1.5)
         if self.s.cursor_shown:
             k = kinetics(self.ds, wl_c, dwl)
-            self.kin.line(k['t'], norm(k['t'], k['y'], t_c), style.TEXT, 1.0, dash=True)
+            item = self.kin.line(k['t'], norm(k['t'], k['y'], t_c), style.TEXT, 1.0, dash=True)
+            self._cursor_items.append((self.kin, item))
         for i, (pin, t, valid) in enumerate(rows['t']):
-            if valid and not pin['hidden']:
-                sp = spectrum(self.ds, t, dt)
+            if not reuse and valid and not pin['hidden']:
+                sp = spectrum(self.view, t, dt, with_sigma=False)
                 self.spec.line(sp['wl'], norm(sp['wl'], sp['y'], wl_c), style.PIN_COLORS[i % len(style.PIN_COLORS)], 1.5)
         if self.s.cursor_shown:
-            sp = spectrum(self.ds, t_c, dt)
-            self.spec.line(sp['wl'], norm(sp['wl'], sp['y'], wl_c), style.TEXT, 1.0, dash=True)
+            sp = spectrum(self.view, t_c, dt, with_sigma=False)
+            item = self.spec.line(sp['wl'], norm(sp['wl'], sp['y'], wl_c), style.TEXT, 1.0, dash=True)
+            self._cursor_items.append((self.spec, item))
         ylab = self.ds.signal.label if mode == 'none' else f'{self.ds.signal.name}（归一化）'
         self.kin.getPlotItem().getAxis('left').setLabel(ylab); self.spec.getPlotItem().getAxis('left').setLabel(ylab)
         self.kin.getPlotItem().getAxis('bottom').setLabel(f'延时 ({self.ds.t_unit})')
@@ -461,14 +473,14 @@ class ExplorePage(Page):
         self.cur_error.hide()
         self.s.cursor = self._snap(wl, t)
         self.s.cursor_shown = True
-        self.redraw_curves()
+        self.redraw_curves(cursor_only=True)
 
     def hide_cursor(self):
         """A click outside the map: the cursor, its dashed curves and its legend entry go; the position stays."""
         if self.s.cursor_shown and self.ds is not None:
             self.s.cursor_shown = False
             self.cur_error.hide()
-            self.redraw_curves()
+            self.redraw_curves(cursor_only=True)
 
     def _map_menu(self, menu, point):
         if self.ds is None:

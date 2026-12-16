@@ -91,6 +91,13 @@ class Dataset:
         return w if w.shape == self.data.shape[:2] else None
 
     @cached_property
+    def round_correlations(self):
+        from .steps import _correlations
+        result = _correlations(self.data)
+        result.setflags(write=False)
+        return result
+
+    @cached_property
     def z(self) -> np.ndarray:
         """Mean over the rounds in use, ignoring NaN (frame-weighted when round_weights is set); NaN where no
         round has a value."""

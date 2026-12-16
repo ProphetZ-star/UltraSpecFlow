@@ -6,6 +6,8 @@ step → the map and the spectrum at the cursor delay, before and after the step
 """
 from __future__ import annotations
 
+from threading import Event
+
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, QTimer
@@ -115,6 +117,7 @@ class PrePage(Page):
         self._explain_timer.timeout.connect(self._update_explain)
         self._applied_lines = []
         self.before = None
+        self._loading = self._preview = None
         p.end()
         self.reset_btn = button('清除覆盖', '', self.reset)
         self.apply_btn = button('应用', 'primary', self.apply, '应用当前参数  Ctrl+Enter')
@@ -139,7 +142,13 @@ class PrePage(Page):
             changed = True
         return changed
 
+    def _stop_preview(self):
+        if self._preview is not None:
+            self._preview.set()
+            self._preview = None
+
     def mark_pending(self):
+        self._stop_preview()
         changed = self.pending()
         self.apply_btn.setText('应用 *' if changed else '应用')
         self.param_title.setText(f'步骤参数 · {STEPS[self.step].title}' + ('（未应用）' if changed else ''))
@@ -159,6 +168,13 @@ class PrePage(Page):
         self._show_views()
 
     def refresh(self):
+        self.stale = False
+        self._stop_preview()
+        self._explain_timer.stop()
+        if self._loading is not None:
+            self._loading.set()
+            self._loading = None
+        self.before = self.after = None
         has = self.s.entry is not None
         self.switch.show_content(has)
         self.panel.setEnabled(has)
@@ -178,6 +194,7 @@ class PrePage(Page):
                                     if self.s.scope == 'template' else
                                     '只对这份数据成立的改动（剔除某一轮、手放的 t₀ 点）存为覆盖，优先于模板。')
         if self.step is None:
+            self.views.hide()
             self.param_title.setText('步骤参数')
             self.h_stage.setText(''); self.h_title.setText('处理链是空的'); self.h_hint.setText('用左侧“添加步骤”。')
             self.form.build('', {}, placeholder='处理链里还没有步骤，没有可编辑的参数。'); self.diag.setText('')
@@ -207,25 +224,57 @@ class PrePage(Page):
         self.seg.setVisible(self.step not in ('select_rounds', 'svd_denoise'))
         self.seg.setValue('after' if self.view_after else 'before')
         self._compute()
-        self._show_views()
 
     def _compute(self):
         steps = self.s.ordered_steps()
         names = [e['step'] for e in steps]
         idx = names.index(self.step)
-        self.before = self.s.processed(upto=idx)
-        self.after = self.s.processed(upto=idx + 1)
         enabled = steps[idx].get('enabled', True)
+        if self.s.large_input():
+            token = self._loading = Event()
+            step = self.step
+            self.views.hide()
+            self.chirp_box.setEnabled(False)
+            self.diag.setText('正在后台计算处理前后的数据…')
+            self.diag.setToolTip('')
+            self.explain.clear()
+
+            def finish(pair=None, error=None):
+                if token.is_set() or self.stale or self.step != step:
+                    return
+                self._loading = None
+                if error is not None:
+                    self.diag.setText(f'无法计算：{error}')
+                    return
+                self.views.show()
+                self.chirp_box.setEnabled(True)
+                try:
+                    self._present(pair, enabled)
+                    if self.s.cached_view() is not None:
+                        self.win._update_top()
+                except Exception as exc:
+                    self.diag.setText(f'无法显示：{exc}')
+
+            self.s.prepare_views([(idx, ()), (idx+1, ())], token, finish, lambda msg: finish(error=msg))
+            return
+        self.views.show()
+        self.chirp_box.setEnabled(True)
+        self._present((self.s.processed(upto=idx), self.s.processed(upto=idx+1)), enabled)
+
+    def _present(self, pair, enabled):
+        self.before, self.after = pair
         lines = list(self.after.log[len(self.before.log):])
         if not enabled:
             lines = ['这一步已停用（左侧复选框），数据不经过它。']
         self._applied_lines = lines
         self._update_explain()
+        self._show_views()
 
     def _update_explain(self):
         """Explain the step with the parameters in the form; when they differ from the applied ones, run the step
         on the data that enter it to show what it would do (nothing is stored until 应用)."""
-        if self.step is None or self.before is None:
+        self._stop_preview()
+        if self.step is None or self.before is None or self.stale:
             return
         st = STEPS[self.step]
         applied = self.s.step_values(self.step)
@@ -243,17 +292,40 @@ class PrePage(Page):
             try:
                 if self.before.kind not in st.kinds:
                     lines = [f'{self.step}: skipped (not for {self.before.kind})']
+                elif self.before.data.nbytes >= 8 << 20:
+                    token = self._preview = Event()
+                    before = self.before
+                    params = {**st.defaults, **values}
+                    if st.name == 'despike':
+                        params['cancel'] = token
+
+                    def work():
+                        if token.is_set():
+                            raise InterruptedError()
+                        return list(st.func(before, **params).log[len(before.log):])
+
+                    def finish(result):
+                        if not token.is_set() and before is self.before and not self.stale:
+                            self._display_lines(cap, result)
+
+                    self._display_lines(cap, ['正在后台预览…'])
+                    self.s.run_async('预览处理步骤', work, finish,
+                                     lambda msg: finish([f'无法预览：{msg}']), report_failure=False)
+                    return
                 else:
                     preview = st.func(self.before, **{**st.defaults, **values})
                     lines = list(preview.log[len(self.before.log):])
             except Exception as ex:          # e.g. a file being typed, or a selection that leaves no round
                 lines = [f'无法预览：{ex}']
+        self._display_lines(cap, lines)
+
+    def _display_lines(self, cap, lines):
         self.result_cap.setText(cap); self.result_cap.show()
         self.diag.setToolTip('\n'.join(lines))
         self.diag.setText('\n'.join(log_text(line) for line in lines) or '—')
 
     def _show_views(self):
-        if self.s.entry is None or self.step is None:
+        if self.s.entry is None or self.step is None or self.before is None:
             return
         for m in (self.g_map, self.c_map):
             m.set_scale(self.tscale.value())
@@ -291,7 +363,7 @@ class PrePage(Page):
         self.g_map.set_cursor(wl, t)
         self.g_spec.reset()
         for d, color, width in ((self.before, '#9aa3af', 1.2), (self.after, style.ACCENT, 1.6)):
-            sp = spectrum(d, t)
+            sp = spectrum(d, t, with_sigma=False)
             self.g_spec.line(sp['wl'], sp['y'], color, width)
         self.g_spec.getPlotItem().getAxis('bottom').setLabel(spectral_title(self.after.wl_unit))
         self.g_spec.getPlotItem().getAxis('left').setLabel(self.after.signal.label)
