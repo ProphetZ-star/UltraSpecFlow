@@ -228,13 +228,15 @@ def spectra(ds: Dataset, delays, out_dir, name: str | None = None, rel_width: fl
     """Spectra at delays (preset spectra_lines): one file per delay, named by the delay (the curve label).
     normalize: 'none', 'peak', 'point' (at norm_at on the spectral axis) or 'area', done here exactly as on
     screen (slices.normalize: signed, by magnitude); the preset does not normalize again."""
+    # Match the Explore map and align once for the entire stack of slices.
+    ds = ds.aligned()
     name = name or f'{ds.name}_spectra'
     folder = Path(out_dir) / name
     files, dropped = [], 0
     titles = axis_titles(ds)
     mode = _norm_mode(normalize)
     for d in delays:
-        s = spectrum(ds, d, rel_width)
+        s = spectrum(ds, d, rel_width, with_sigma=False)
         y = _normalize(ds.wl, s['y'], mode, norm_at)[0]
         table, n = _finite_rows(np.column_stack([ds.wl, y])); dropped += n
         files.append(_write(folder / f'{_num(d)} {ds.t_unit}.csv', [titles['wl'], titles['signal']], table))

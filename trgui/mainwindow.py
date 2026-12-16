@@ -33,7 +33,7 @@ class PageCache(dict):
         w.panels.addWidget(page.panel)
         if key == 'pre':
             w.pane_actions[0].toggled.connect(page.sync_scope)
-        for name in ('g_map', 'c_map', 'map', 'p_resid'):
+        for name in ('g_map', 'c_map', 'map'):
             view = getattr(page, name, None)
             if hasattr(view, 'hovered'):
                 view.hovered.connect(w.show_hover)

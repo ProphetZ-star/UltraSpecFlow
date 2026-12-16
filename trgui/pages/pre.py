@@ -14,7 +14,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QMessageBox, QLineEdit, QSpinBox, QSplitter, QStackedWidget, QVBoxLayout, QWidget
 
 from trcore.globalfit import svd
-from trcore.slices import spectrum
+from trcore.slices import mean_spectrum
 from trcore.steps import STAGE_TITLES, STEPS, chirp_curve, estimate_chirp, fit_chirp, round_correlation
 
 from .. import style
@@ -116,6 +116,7 @@ class PrePage(Page):
         self._explain_timer = QTimer(self.panel); self._explain_timer.setSingleShot(True); self._explain_timer.setInterval(250)
         self._explain_timer.timeout.connect(self._update_explain)
         self._applied_lines = []
+        self._maps = None
         self.before = None
         self._loading = self._preview = None
         p.end()
@@ -164,8 +165,10 @@ class PrePage(Page):
         self._show_views()
 
     def _map_click(self, wl, t):
+        if self._maps is None or self.stale:
+            return
         self.s.cursor = (wl, t)
-        self._show_views()
+        self._draw_slices(self.g_map.ds)
 
     def refresh(self):
         self.stale = False
@@ -174,6 +177,7 @@ class PrePage(Page):
         if self._loading is not None:
             self._loading.set()
             self._loading = None
+        self._maps = None
         self.before = self.after = None
         has = self.s.entry is not None
         self.switch.show_content(has)
@@ -341,19 +345,26 @@ class PrePage(Page):
 
     # ---- views ------------------------------------------------------------------------------------------------
     def _generic_view(self):
-        ds = self.after if self.view_after else self.before
-        view = ds.aligned()
+        # Maps, shared colour limits and both traces use the same physical time grid.
+        before = self.before.aligned()
+        after = before if self.before is self.after else self.after.aligned()
+        view = after if self.view_after else before
         # Before and after share one colour range when the signal unit is the same, so switching shows what the step
         # did and not a rescaled colour bar; a step that changes the unit (e.g. R(λ) → a.u.) gets its own range.
         levels, note = None, ''
         if self.before.signal.unit == self.after.signal.unit and self.before.kind == self.after.kind:
             from ..plotting import auto_levels
-            a, b = auto_levels(self.before.aligned().z, ds.kind), auto_levels(self.after.aligned().z, ds.kind)
+            a, b = auto_levels(before.z, view.kind), auto_levels(after.z, view.kind)
             levels, note = (min(a[0], b[0]), max(a[1], b[1])), ' · 前后共用色标'
         else:
             note = ' · 单位改变：前后色标各自独立'
         self.g_card.setTitle(f'二维图 · {"处理后" if self.view_after else "处理前"} · {view.signal.label}{note}')
         self.g_map.set_data(view, levels=levels)
+        # Keep only the two means for subsequent clicks, not another round stack.
+        self._maps = [(d.t, d.wl, d.z) for d in (before, after)]
+        self._draw_slices(view)
+
+    def _draw_slices(self, view):
         wl, t = self.s.cursor
         if t is None or not (view.t.min() <= t <= view.t.max()):
             t = float(view.t[np.argmax(np.nanmax(np.abs(np.nan_to_num(view.z)), axis=1))])
@@ -362,9 +373,9 @@ class PrePage(Page):
         self.s.cursor = (wl, t)
         self.g_map.set_cursor(wl, t)
         self.g_spec.reset()
-        for d, color, width in ((self.before, '#9aa3af', 1.2), (self.after, style.ACCENT, 1.6)):
-            sp = spectrum(d, t, with_sigma=False)
-            self.g_spec.line(sp['wl'], sp['y'], color, width)
+        for (times, axis, z), color, width in zip(self._maps, ('#9aa3af', style.ACCENT), (1.2, 1.6)):
+            y, _ = mean_spectrum(times, z, t)
+            self.g_spec.line(axis, y, color, width)
         self.g_spec.getPlotItem().getAxis('bottom').setLabel(spectral_title(self.after.wl_unit))
         self.g_spec.getPlotItem().getAxis('left').setLabel(self.after.signal.label)
         self.s_card.setTitle(f'光谱 · {fmt(t, 3)} ps，处理前（灰）与处理后（蓝）')

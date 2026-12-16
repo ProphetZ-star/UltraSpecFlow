@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from functools import cached_property
 from types import SimpleNamespace
+from weakref import ref
 
 import numpy as np
 import pyqtgraph as pg
@@ -52,36 +53,11 @@ class AnalysisPage(Page):
         self.view.changed.connect(self.draw)
         self.view_card.add_head(self.view)
         self.views = QStackedWidget()
-        self.p_spec = CurvePlot(time_axis=False)
-        self.p_conc = CurvePlot(time_axis=True)
-        self.p_resid = MapView()
-        svdw = QWidget()
-        sl = QVBoxLayout(svdw)
-        sl.setContentsMargins(0, 0, 0, 0)
-        # Two rows: singular values beside u, then v across the full width.
-        self.svd_split = QSplitter(Qt.Vertical)
-        top = QSplitter(Qt.Horizontal)
-        for splitter in (self.svd_split, top):
-            splitter.setChildrenCollapsible(False)
-            splitter.setHandleWidth(6)
-        self.p_s = pg.PlotWidget(enableMenu=False); styled_plot(self.p_s.getPlotItem(), '分量', 'log₁₀ 奇异值')
-        self.p_u = CurvePlot(time_axis=True, x_title='延时 (ps)', y_title='时间向量 u')
-        self.p_v = CurvePlot(time_axis=False, y_title='光谱向量 v')
-        top.addWidget(self.p_s)
-        top.addWidget(self.p_u)
-        top.setSizes([380, 620])
-        self.svd_split.addWidget(top)
-        self.svd_split.addWidget(self.p_v)
-        self.svd_split.setSizes([320, 320])
-        align_left_axes(self.p_s, self.p_v)      # the two left frames line up
-        sl.addWidget(self.svd_split, 1)
-        self.svd_legend = PinLegend(self.p_u)
-        self.svd_legend.toggled.connect(self.toggle_component)
+        # The guide needs no plotting scenes. Construct each view on first use.
         self.svd_hidden = set()
-        sl.addWidget(self.svd_legend)
+        self._svd_cache = None
         self.guide = self._guide()
-        for w in (external_plot(self.p_spec), external_plot(self.p_conc), self.p_resid, svdw, self.guide):
-            self.views.addWidget(w)
+        self.views.addWidget(self.guide)
         self.view_card.add(self.views)
         g.addWidget(self.view_card)
         self.tau_card = Card('寿命')
@@ -102,6 +78,82 @@ class AnalysisPage(Page):
         global_panel = self.panel
         self.panel = QStackedWidget()
         self.panel.addWidget(global_panel)
+
+    @cached_property
+    def p_spec(self):
+        plot = CurvePlot(time_axis=False)
+        self.views.addWidget(external_plot(plot))
+        return plot
+
+    @cached_property
+    def p_conc(self):
+        plot = CurvePlot(time_axis=True)
+        self.views.addWidget(external_plot(plot))
+        return plot
+
+    @cached_property
+    def p_resid(self):
+        plot = MapView()
+        plot.hovered.connect(self.win.show_hover)
+        self.views.addWidget(plot)
+        return plot
+
+    @cached_property
+    def _svd_panel(self):
+        svdw = QWidget()
+        sl = QVBoxLayout(svdw)
+        sl.setContentsMargins(0, 0, 0, 0)
+        # Two rows: singular values beside u, then v across the full width.
+        svd_split = QSplitter(Qt.Vertical)
+        top = QSplitter(Qt.Horizontal)
+        for splitter in (svd_split, top):
+            splitter.setChildrenCollapsible(False)
+            splitter.setHandleWidth(6)
+        p_s = pg.PlotWidget(enableMenu=False); styled_plot(p_s.getPlotItem(), '分量', 'log₁₀ 奇异值')
+        p_u = CurvePlot(time_axis=True, x_title='延时 (ps)', y_title='时间向量 u')
+        p_v = CurvePlot(time_axis=False, y_title='光谱向量 v')
+        top.addWidget(p_s)
+        top.addWidget(p_u)
+        top.setSizes([380, 620])
+        svd_split.addWidget(top)
+        svd_split.addWidget(p_v)
+        svd_split.setSizes([320, 320])
+        align_left_axes(p_s, p_v)      # the two left frames line up
+        sl.addWidget(svd_split, 1)
+        svd_legend = PinLegend(p_u)
+        svd_legend.toggled.connect(self.toggle_component)
+        sl.addWidget(svd_legend)
+        self.views.addWidget(svdw)
+        return SimpleNamespace(widget=svdw, split=svd_split, legend=svd_legend, s=p_s, u=p_u, v=p_v)
+
+    @property
+    def p_s(self):
+        return self._svd_panel.s
+
+    @property
+    def p_u(self):
+        return self._svd_panel.u
+
+    @property
+    def p_v(self):
+        return self._svd_panel.v
+
+    @property
+    def svd_split(self):
+        return self._svd_panel.split
+
+    @property
+    def svd_legend(self):
+        return self._svd_panel.legend
+
+    def _clear_results(self):
+        for name in ('p_spec', 'p_conc'):
+            plot = vars(self).get(name)
+            if plot is not None:
+                plot.reset()
+                plot.legend_strip.sync_curves()
+        if 'p_resid' in vars(self):
+            self.p_resid.set_data(None)
 
     def _guide(self):
         """What the result views show before the first run: what global analysis does, and the two next steps."""
@@ -306,8 +358,7 @@ class AnalysisPage(Page):
             self.result, self.result_key = saved[1:]
         else:
             self.result = self.result_key = None
-            self.p_resid.set_data(None)
-            self.p_spec.reset(); self.p_conc.reset()
+            self._clear_results()
         self.fig_btn.setEnabled(self.result is not None)
         self.pending.setVisible(self.result is not None and self.result_key != self._key())
         self.pending.setText('参数已修改，当前显示上次拟合结果')
@@ -321,33 +372,27 @@ class AnalysisPage(Page):
             self.result = self.result_key = None
             self.fig_btn.setEnabled(False)
             self.pending.hide()
-            self.p_spec.reset()
-            self.p_conc.reset()
-            self.p_resid.set_data(None)
-        skip = saved[0]['skip_svd'] if saved and self.result is not None and self.view.value() != 'svd' else self.skip_svd.isChecked()
-        ds = self.s.fit_dataset(skip)
-        mode = self.tscale.value()
-        for p in (self.p_conc, self.p_u):
-            p.set_scale(mode)
-        self.p_resid.set_scale(mode)
+            self._clear_results()
         which = self.view.value()
-        self.views.setCurrentIndex(['spectra', 'conc', 'resid', 'svd'].index(which))
         r = self.result
-        self.tau_card.setVisible(r is not None)     # no empty lifetime table before the first run
+        self.tau_card.setVisible(r is not None)
+        if r is None and which != 'svd':
+            self._fill_taus(None, None)
+            self.view_card.setTitle('全局分析 · 还没有结果')
+            self.views.setCurrentWidget(self.guide)
+            return
+        skip = saved[0]['skip_svd'] if saved and r is not None and which != 'svd' else self.skip_svd.isChecked()
+        ds = self.s.fit_dataset(skip)
         self._fill_taus(r, ds)
         if which == 'svd':
-            self._draw_svd(ds); return
-        if r is None:
-            self.view_card.setTitle('全局分析 · 还没有结果')
-            for p in (self.p_spec, self.p_conc):
-                p.reset()
-                p.legend_strip.sync_curves()
-            self.p_resid.set_data(None)
-            self.views.setCurrentWidget(self.guide)
+            self.views.setCurrentWidget(self._svd_panel.widget)
+            self.p_u.set_scale(self.tscale.value())
+            self._draw_svd(ds)
             return
         colors = style.PIN_COLORS
         labels = [self._tau_text(t, ds.t_unit) for t in r.taus]
         if which == 'spectra':
+            self.views.setCurrentWidget(self.p_spec.parentWidget())
             spectra = r.spectra()
             kind = 'EAS' if spectra is r.eas and r.model == 'sequential' else 'DAS'
             self.p_spec.reset()
@@ -358,6 +403,8 @@ class AnalysisPage(Page):
             self.p_spec.getPlotItem().getAxis('left').setLabel(f'{kind} ({ds.signal.unit})')
             self.view_card.setTitle(f'{kind} · {"顺序" if r.model == "sequential" else "平行"}模型')
         elif which == 'conc':
+            self.views.setCurrentWidget(self.p_conc.parentWidget())
+            self.p_conc.set_scale(self.tscale.value())
             self.p_conc.reset()
             for i in range(r.concentrations.shape[1]):
                 self.p_conc.line(r.t - r.t0, r.concentrations[:, i], colors[i % len(colors)], 1.8, name=labels[i])
@@ -368,10 +415,14 @@ class AnalysisPage(Page):
         else:
             view = SimpleNamespace(t=r.t, wl=r.wl, z=r.residual, kind='TA', wl_unit=ds.wl_unit, t_unit=ds.t_unit,
                                    signal=Signal('残差', ds.signal.unit))
+            self.views.setCurrentWidget(self.p_resid)
+            self.p_resid.set_scale(self.tscale.value())
             self.p_resid.set_data(view)
             self.view_card.setTitle(f'{view.signal.label} · 均方根残差 {fmt(r.rms, 3)}（各列物理时间，未按啁啾对齐）')
 
     def update_svd_emphasis(self, *_):
+        if '_svd_panel' not in vars(self):
+            return
         k = self.k.value()
         if hasattr(self, 'cutoff'):
             self.cutoff.setValue(k + .5)
@@ -385,7 +436,14 @@ class AnalysisPage(Page):
         self.svd_legend.hide()
         self.p_s.clear(); self.p_u.reset(); self.p_v.reset()
         try:
-            d = svd(ds, n=4)
+            # Changing visibility or time scales only changes presentation.
+            # Do not keep a large evicted dataset or the full SVD bases alive.
+            if self._svd_cache is None or self._svd_cache[0]() is not ds:
+                d = svd(ds, n=4)
+                d['u'], d['v'] = d['u'].copy(), d['v'].copy()
+                self._svd_cache = ref(ds), d
+            else:
+                d = self._svd_cache[1]
         except (ValueError, np.linalg.LinAlgError) as exc:
             self.view_card.setTitle(f'SVD：{exc}'); return
         s = d['s'][:15]

@@ -574,10 +574,19 @@ def external_plot(plot):
 
 
 class CursorLegend(PinLegend):
+    def move_cursor(self, cursor, unit):
+        text = f'┄ 光标 {fmt(cursor, 5)} {unit}'
+        if self.cursor_label.text() != text:
+            self.cursor_label.setText(text)
+            self.lay.invalidate()
+            self.place()
+
     def set_pins(self, pins, unit, colors, cursor):
         clear_layout(self.lay)
+        self.cursor_label = None
         if cursor is not None:
-            self.lay.addWidget(label(f'┄ 光标 {fmt(cursor, 5)} {unit}', 'quiet'), 0, self.lay.count(), Qt.AlignLeft)
+            self.cursor_label = label(f'┄ 光标 {fmt(cursor, 5)} {unit}', 'quiet')
+            self.lay.addWidget(self.cursor_label, 0, self.lay.count(), Qt.AlignLeft)
         if not pins:
             self.lay.addWidget(label('右键二维图钉住', 'quiet'), 0, self.lay.count(), Qt.AlignLeft)
         for i, (pin, v, available) in enumerate(pins):

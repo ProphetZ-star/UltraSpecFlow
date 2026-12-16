@@ -56,18 +56,24 @@ def spectrum(ds: Dataset, delay: float, rel_width: float = 0.05, min_half_width:
     sigma: each round's spectrum is averaged over the window first, then the between-round standard error is
     taken, so an offset shared by a round's delays is not treated as independent noise."""
     ds = ds.aligned()
-    half = max(abs(delay) * rel_width, min_half_width)
-    rows = np.abs(ds.t - delay) <= half
-    if not rows.any():
-        rows = np.zeros(len(ds.t), bool); rows[nearest(ds.t, delay)] = True
+    y, rows = mean_spectrum(ds.t, ds.z, delay, rel_width, min_half_width)
     with _quiet():
         sigma = None
         if with_sigma:
             per_round = np.nanmean(ds.data[:, rows], axis=1)
             sigma = se_rounds(per_round[ds.round_used])
-        y = np.nanmean(ds.z[rows], axis=0)
     return dict(wl=ds.wl, y=y, sigma=sigma, delay=float(ds.t[rows].mean()),
                 rows=int(rows.sum()), label=f'{delay:g} {ds.t_unit}')
+
+
+def mean_spectrum(t, z, delay, rel_width=0.05, min_half_width=0.0):
+    """Slice an already aligned round mean. Return the signal and the selected delay mask."""
+    half = max(abs(delay) * rel_width, min_half_width)
+    rows = np.abs(t - delay) <= half
+    if not rows.any():
+        rows = np.zeros(len(t), bool); rows[nearest(t, delay)] = True
+    with _quiet():
+        return np.nanmean(z[rows], axis=0), rows
 
 
 def integrate(ds: Dataset, wl_min: float, wl_max: float) -> dict:

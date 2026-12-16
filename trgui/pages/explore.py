@@ -369,7 +369,7 @@ class ExplorePage(Page):
             self.redraw_curves(preview=(axis, index, value))
 
     def redraw_curves(self, *_, preview=None, cursor_only=False):
-        if self.ds is None:
+        if self.ds is None or self.s.entry is None:
             return
         dwl, dt = self._widths()
         wl_c, t_c = self.s.cursor
@@ -377,16 +377,25 @@ class ExplorePage(Page):
         unit = self.ds.wl_unit
         # Cursor motion leaves pinned curves unchanged except when their
         # normalization depends on the cursor itself.
-        reuse = cursor_only and mode != 'point' and hasattr(self, '_cursor_items')
-        if reuse:
+        key = (id(self.ds), mode, dwl, dt, self.tscale.value(),
+               tuple((axis, p['value'], p['unit'], p['hidden'])
+                     for axis in ('wl', 't') for p in self.s.entry.pins.get(axis, [])))
+        reuse = cursor_only and mode != 'point' and key == getattr(self, '_pinned_key', None)
+        moving = reuse and self.s.cursor_shown and len(self._cursor_items) == 2
+        old = dict(self._cursor_items) if moving else {}
+        if not reuse:
+            self.kin.reset(); self.spec.reset()
+        elif not moving:
             for plot, item in self._cursor_items:
                 plot.removeItem(item)
-        else:
-            self.kin.reset(); self.spec.reset()
         self._cursor_items = []
-        rows = {axis: list(self.s.pin_rows(axis)) for axis in ('wl', 't')}
+        self._pinned_key = key if preview is None else None
+        rows = {axis: [] if moving else list(self.s.pin_rows(axis)) for axis in ('wl', 't')}
         # The scene must keep the original drag target until mouse release.
-        if preview is None:
+        if moving:
+            self.kin_pins.move_cursor(wl_c, unit)
+            self.spec_pins.move_cursor(t_c, self.ds.t_unit)
+        elif preview is None:
             if not reuse:
                 self.map.set_pins(rows['wl'], rows['t'])
             shown = self.s.cursor_shown
@@ -409,37 +418,40 @@ class ExplorePage(Page):
         for i, (pin, w, valid) in enumerate(rows['wl']):
             if not reuse and valid and not pin['hidden']:
                 k = kinetics(self.ds, w, dwl)
-                self.kin.line(k['t'], norm(k['t'], k['y'], t_c), style.PIN_COLORS[i % len(style.PIN_COLORS)], 1.5)
+                self.kin.line(k['t'], norm(k['t'], k['y'], t_c), style.PIN_COLORS[i % len(style.PIN_COLORS)],
+                              1.5, cache=mode != 'point')
         if self.s.cursor_shown:
             k = kinetics(self.ds, wl_c, dwl)
-            item = self.kin.line(k['t'], norm(k['t'], k['y'], t_c), style.TEXT, 1.0, dash=True)
+            item = self.kin.line(k['t'], norm(k['t'], k['y'], t_c), style.TEXT, 1.0, dash=True, reuse=old.get(self.kin))
             self._cursor_items.append((self.kin, item))
         for i, (pin, t, valid) in enumerate(rows['t']):
             if not reuse and valid and not pin['hidden']:
                 sp = spectrum(self.view, t, dt, with_sigma=False)
-                self.spec.line(sp['wl'], norm(sp['wl'], sp['y'], wl_c), style.PIN_COLORS[i % len(style.PIN_COLORS)], 1.5)
+                self.spec.line(sp['wl'], norm(sp['wl'], sp['y'], wl_c), style.PIN_COLORS[i % len(style.PIN_COLORS)],
+                              1.5, cache=mode != 'point')
         if self.s.cursor_shown:
             sp = spectrum(self.view, t_c, dt, with_sigma=False)
-            item = self.spec.line(sp['wl'], norm(sp['wl'], sp['y'], wl_c), style.TEXT, 1.0, dash=True)
+            item = self.spec.line(sp['wl'], norm(sp['wl'], sp['y'], wl_c), style.TEXT, 1.0, dash=True, reuse=old.get(self.spec))
             self._cursor_items.append((self.spec, item))
-        ylab = self.ds.signal.label if mode == 'none' else f'{self.ds.signal.name}（归一化）'
-        self.kin.getPlotItem().getAxis('left').setLabel(ylab); self.spec.getPlotItem().getAxis('left').setLabel(ylab)
-        self.kin.getPlotItem().getAxis('bottom').setLabel(f'延时 ({self.ds.t_unit})')
-        self.spec.getPlotItem().getAxis('bottom').setLabel(spectral_title(unit))
-        self.kin_card.title.setToolTip(f'动力学 · {self.axis_name}切片半宽 {fmt(dwl)} {unit}')
-        self.spec_card.title.setToolTip(f'光谱 · 延时切片半宽 {fmt(dt * 100)}%')
-        for btn, axis, name, what in ((self.kin_btn, 'wl', '动力学', 'kinetics'),
-                                      (self.spec_btn, 't', '光谱', 'spectra')):
-            values, cursor = self._export_values(axis)
-            source = '当前光标' if cursor else '可见钉点'
-            btn.setToolTip(f'{len(values)} 条{name} · {source} · {preset_title(recommended_preset(what, self.ds.kind))}')
-        self.kin_card.setTitle('动力学' + self._round_suffix())
-        self.spec_card.setTitle('光谱' + self._round_suffix())
-        single = self.round_view is not None
-        for btn in (self.map_btn, self.kin_btn, self.spec_btn):
-            btn.setEnabled(not single)          # figures are made from the mean of the rounds
-            if single:
-                btn.setToolTip('出图使用各轮平均：先把「轮次」切回「平均」再加入')
+        if not moving:
+            ylab = self.ds.signal.label if mode == 'none' else f'{self.ds.signal.name}（归一化）'
+            self.kin.getPlotItem().getAxis('left').setLabel(ylab); self.spec.getPlotItem().getAxis('left').setLabel(ylab)
+            self.kin.getPlotItem().getAxis('bottom').setLabel(f'延时 ({self.ds.t_unit})')
+            self.spec.getPlotItem().getAxis('bottom').setLabel(spectral_title(unit))
+            self.kin_card.title.setToolTip(f'动力学 · {self.axis_name}切片半宽 {fmt(dwl)} {unit}')
+            self.spec_card.title.setToolTip(f'光谱 · 延时切片半宽 {fmt(dt * 100)}%')
+            for btn, axis, name, what in ((self.kin_btn, 'wl', '动力学', 'kinetics'),
+                                          (self.spec_btn, 't', '光谱', 'spectra')):
+                values, cursor = self._export_values(axis)
+                source = '当前光标' if cursor else '可见钉点'
+                btn.setToolTip(f'{len(values)} 条{name} · {source} · {preset_title(recommended_preset(what, self.ds.kind))}')
+            self.kin_card.setTitle('动力学' + self._round_suffix())
+            self.spec_card.setTitle('光谱' + self._round_suffix())
+            single = self.round_view is not None
+            for btn in (self.map_btn, self.kin_btn, self.spec_btn):
+                btn.setEnabled(not single)          # figures are made from the mean of the rounds
+                if single:
+                    btn.setToolTip('出图使用各轮平均：先把「轮次」切回「平均」再加入')
         if problems:
             self.s.message.emit('归一化：' + problems[0])
         self._cursor_ui()

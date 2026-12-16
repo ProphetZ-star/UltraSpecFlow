@@ -12,7 +12,7 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import QFileDialog, QMenu, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFileDialog, QGraphicsItem, QMenu, QVBoxLayout, QWidget
 
 from . import style
 
@@ -601,13 +601,21 @@ class CurvePlot(pg.PlotWidget):
     def x(self, t):
         return self.scale.fwd(t) if self.time_axis else np.asarray(t, float)
 
-    def line(self, x, y, color, width=1.5, dash=False, name=None, symbol=None):
+    def line(self, x, y, color, width=1.5, dash=False, name=None, symbol=None, *, reuse=None, cache=False):
         x = np.asarray(x, float); y = np.asarray(y, float)
         xs = self.x(x)
         ok = np.isfinite(xs) & np.isfinite(y)
+        if reuse is not None:
+            # Same style and plot, only the slice changed.
+            reuse.setData(xs[ok], y[ok])
+            return reuse
         pen = pg.mkPen(color, width=width, style=Qt.DashLine if dash else Qt.SolidLine) if width else None
         kw = dict(symbol=symbol, symbolSize=4, symbolPen=None, symbolBrush=color) if symbol else {}
-        return self.plot(xs[ok], y[ok], pen=pen, name=name, **kw)
+        item = self.plot(xs[ok], y[ok], pen=pen, name=name, **kw)
+        if cache and len(xs) >= 512:
+            # Cache only stationary paths. Qt regenerates the device image on zoom.
+            item.curve.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
+        return item
 
     def set_marker(self, x):
         if x is None:
