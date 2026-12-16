@@ -612,7 +612,8 @@ class FitPage(Page):
     def add_figure(self):
         if self._current_result():
             settings = self.batch.cfg
-            self.s.add_figure('fit', settings, f'拟合 · {settings["center"]:g} ± {settings["half_width"]:g} {self._unit}')
+            self.s.add_figure('fit', settings, f'拟合 · {settings["center"]:g} ± {settings["half_width"]:g} {self._unit}',
+                              options=dict(time_axis=self.tscale.value()))
 
     def export_table(self):
         if not self._current_result():

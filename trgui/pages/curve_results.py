@@ -344,7 +344,9 @@ class CurveResults:
                 title = f"光谱峰拟合 · {rec.get('actual_delay', cfg['delay']):.6g} ps"
             else:
                 title = f"拟合 · {cfg['center']:g} ± {cfg['half_width']:g} {unit}"
-            self.s.add_figure(self.mode, cfg, title)
+            tscale = getattr(self.page, 'tscale', None) if self.mode == 'fit' else None
+            self.s.add_figure(self.mode, cfg, title,
+                              options=dict(time_axis=tscale.value()) if tscale is not None else None)
 
     def export(self):
         path, _ = QFileDialog.getSaveFileName(self.box, '导出全部', 'fits.csv', 'CSV (*.csv)')

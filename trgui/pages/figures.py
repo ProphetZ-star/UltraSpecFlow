@@ -23,6 +23,7 @@ from .base import Page
 STATE = {'new': ('未生成', style.TEXT_3), 'ok': ('已是最新', style.GOOD), 'stale': ('需要重新生成', style.WARN),
          'failed': ('失败', style.BAD)}
 WIDTHS = [('60', '60'), ('89', '89 单栏'), ('120', '120'), ('183', '183 双栏')]
+TIME_AXES = [('', '自动'), ('linear', '线性'), ('linlog', '线性–对数'), ('log', '对数')]
 
 
 class FiguresPage(Page):
@@ -83,13 +84,20 @@ class FiguresPage(Page):
             self.tunit.addItem(text, key)
         self.tunit.currentIndexChanged.connect(self._options_changed)
         p.add(hbox(field('高度 (mm)', self.height), field('时间单位', self.tunit)))
+        self.taxis = QComboBox()
+        for key, text in TIME_AXES:
+            self.taxis.addItem(text, key)
+        self.taxis.currentIndexChanged.connect(self._options_changed)
+        p.add(field('时间轴', self.taxis))
         self.opt_box = [self.title_edit, self.width, self.height, self.tunit]
         p.add(label('Nature 单栏 89 mm、双栏 183 mm。时间单位“自动”按数据的时间跨度选。', 'quiet', wrap=True))
         p.add(hr())
         p.add(sec('Origin 与 NatureStyle'))
         self.env = p.add(label('', 'lbl', wrap=True))
         self.out_dir = p.add(label('', 'quiet', wrap=True))
-        p.add(button('打开输出文件夹', 'link', self.open_out))
+        self.out_default = button('恢复默认', 'link', lambda: self.s.set_figures_dir(None))
+        p.add(hbox(button('打开输出文件夹', 'link', self.open_out), button('更改…', 'link', self.change_out),
+                   self.out_default))
         self.error = p.add(label('', 'bad', wrap=True)); self.error.hide()
         p.end()
         self.go = button('生成需要更新的图', 'primary', lambda: self.generate(False))
@@ -144,7 +152,9 @@ class FiguresPage(Page):
         self.go.setEnabled(not problems and any(self.s.figure_state(f) != 'ok' for f in figs))
         self.go_sel.setEnabled(not problems and bool(figs))
         self.csv.setEnabled(bool(figs))
-        self.out_dir.setText(f'输出到 {self.s.figures_out_dir()}')
+        custom = bool(self.s.project.figures_dir)
+        self.out_dir.setText(f'输出到 {self.s.figures_out_dir()}' + ('' if custom else '（默认）'))
+        self.out_default.setVisible(custom)
         self._selected()
 
     def _selection(self):
@@ -193,6 +203,11 @@ class FiguresPage(Page):
             w = '60'
         self.width.setValue(w); self.height.setValue(int(o.get('height_mm', 50)))
         self.tunit.setCurrentIndex(max(0, self.tunit.findData(o.get('time_unit') or '')))
+        timed = f['what'] in ('map', 'kinetics', 'fit')
+        self.taxis.setEnabled(timed)
+        self.taxis.setCurrentIndex(max(0, self.taxis.findData(o.get('time_axis') or '')) if timed else 0)
+        self.taxis.setToolTip('加入出图时沿用页面上的时间轴设置；二维图没有线性–对数轴，选它时按对数画。'
+                              if timed else '这类图的横轴不是时间')
         self._filling = False
         png = f.get('png')
         if png and Path(png).is_file():
@@ -232,6 +247,8 @@ class FiguresPage(Page):
         o = f['options']
         new = dict(width_mm=int(self.width.value()), height_mm=self.height.value(),
                    time_unit=self.tunit.currentData() or None)
+        if f['what'] in ('map', 'kinetics', 'fit'):
+            new['time_axis'] = self.taxis.currentData() or None
         title = self.title_edit.text().strip() or f['title']
         if any(o.get(k) != v for k, v in new.items()) or title != f['title']:
             o.update(new); f['title'] = title
@@ -255,6 +272,11 @@ class FiguresPage(Page):
         if sel:
             self.s.project.figures[:] = [f for i, f in enumerate(self.s.project.figures) if i not in sel]
             self.s.dirty = True; self.s.figuresChanged.emit()
+
+    def change_out(self):
+        d = QFileDialog.getExistingDirectory(self.center, '图输出到', str(self.s.figures_out_dir()))
+        if d:
+            self.s.set_figures_dir(d)
 
     def open_out(self):
         d = self.s.figures_out_dir(); d.mkdir(parents=True, exist_ok=True)

@@ -196,9 +196,11 @@ def supplied_fit(result, ds, path, center, half_width, irf=None, time_unit=None)
 # ---- writers ----------------------------------------------------------------------------------------------
 
 def ta_map(ds: Dataset, out_dir, name: str | None = None, t_min: float = 0.1, zlim=None,
-           time_unit: str | None = None) -> tuple[FigureJob, dict]:
+           time_unit: str | None = None, time_axis: str | None = None, palette=None) -> tuple[FigureJob, dict]:
     """The 2-D map (preset ta_map): first row 'Delay (unit)', wavelengths; one row per delay. t_min is in the
-    data's unit. TA gets the symmetric diverging scale, TRPL the sequential one from 0."""
+    data's unit. TA gets the symmetric diverging scale, TRPL the sequential one from 0.
+    time_axis: 'linear', or 'log' / 'linlog' / None for the log delay axis (from t_min; a map has no linear–log
+    axis). palette: colour stops ('#rrggbb', low to high) instead of the scale's own colours."""
     name = name or f'{ds.name}_map'
     ds = ds.aligned()                       # a map needs every column on the same physical time axis
     f, tu = time_unit_for(ds, time_unit)
@@ -213,8 +215,14 @@ def ta_map(ds: Dataset, out_dir, name: str | None = None, t_min: float = 0.1, zl
                 scale='sequential' if ds.kind == 'TRPL' else 'diverging')
     if zlim is not None:
         opts['zlim'] = zlim
-    return (FigureJob('ta_map', [path], opts, name, '二维图', ds.name),
-            dict(rows_dropped=dropped, columns_dropped=int((~cols).sum()), points_filled=filled))
+    if time_axis == 'linear':
+        opts['time_axis'] = 'linear'
+    if palette:
+        opts['palette'] = list(palette)
+    stats = dict(rows_dropped=dropped, columns_dropped=int((~cols).sum()), points_filled=filled)
+    if time_axis == 'linlog':
+        stats['time_axis'] = 'log'          # a map has no linear–log axis
+    return FigureJob('ta_map', [path], opts, name, '二维图', ds.name), stats
 
 
 def _norm_mode(normalize) -> str:
@@ -250,9 +258,11 @@ LOG_SEGMENT_MIN_POINTS = 3      # delays after the 2 ps split that linlog_kineti
 
 def kinetics_table(ds: Dataset, wavelengths, out_dir, name: str | None = None, half_width: float = 2.0,
                    preset: str | None = None, time_unit: str | None = None, normalize='none',
-                   norm_at: float | None = None, half_widths=None, **preset_options) -> tuple[FigureJob, dict]:
+                   norm_at: float | None = None, half_widths=None, time_axis: str | None = None,
+                   **preset_options) -> tuple[FigureJob, dict]:
     """Kinetics at wavelengths in one file (presets kinetics_fit / linlog_kinetics): 'Delay (ps)', '615 nm', …
-    preset None: linlog_kinetics. In ns, linlog_kinetics keeps its −1…2 ps linear segment (converted)."""
+    preset None: linlog_kinetics. In ns, linlog_kinetics keeps its −1…2 ps linear segment (converted).
+    time_axis 'linear' or 'log' (with linlog_kinetics): one file per wavelength on that time axis instead."""
     name = name or f'{ds.name}_kinetics'
     preset = preset or recommended_preset('kinetics', ds.kind)
     ds = ds.aligned()                       # one shared time column for all traces
@@ -268,16 +278,24 @@ def kinetics_table(ds: Dataset, wavelengths, out_dir, name: str | None = None, h
     labels = [f'{_num(w)} {ds.wl_unit}' for w in wavelengths]
     opts = dict(xtitle=titles['t'],
                 ytitle=titles['signal'] if mode == 'none' else f'Norm. {titles["signal"].split(" (")[0]}')
-    if preset == 'linlog_kinetics' and np.count_nonzero(ds.t / f > 2.0 / f) < LOG_SEGMENT_MIN_POINTS:
-        # The delays end at the split (e.g. −2…2 ps): the log segment would be empty (NatureStyle divides by
-        # its zero width). Draw a linear time axis instead, one file per wavelength (the curve label).
+    short = np.count_nonzero(ds.t / f > 2.0 / f) < LOG_SEGMENT_MIN_POINTS
+    if preset == 'linlog_kinetics' and (time_axis in ('linear', 'log') or short):
+        # On a linear or log time axis, or when the delays end at the split (e.g. −2…2 ps: the log segment
+        # would be empty, NatureStyle divides by its zero width), draw one file per wavelength (the curve label).
+        axis = time_axis if time_axis in ('linear', 'log') else 'linear'
+        if axis == 'log' and np.count_nonzero(ds.t > 0) < 2:
+            axis = 'linear'
         files, dropped = [], 0
         for label, y in zip(labels, traces):
             table, n = _finite_rows(np.column_stack([ds.t / f, y])); dropped += n
             files.append(_write(Path(out_dir) / name / f'{label}.csv', [titles['t'], opts['ytitle']], table))
         opts.update(normalize=False, **{k: v for k, v in preset_options.items() if k in ('colors', 'key_corner')})
-        return (FigureJob('spectra_lines', files, opts, name, '动力学', ds.name),
-                dict(rows_dropped=dropped, normalize=mode, time_axis='linear'))
+        if axis == 'log':
+            opts['xlog'] = True
+        stats = dict(rows_dropped=dropped, normalize=mode)
+        if axis != time_axis:
+            stats['time_axis'] = axis
+        return FigureJob('spectra_lines', files, opts, name, '动力学', ds.name), stats
     table, dropped = _finite_rows(np.column_stack([ds.t / f] + traces))
     header = [f'Delay ({tu})'] + labels
     path = _write(Path(out_dir) / f'{name}.csv', header, table)
@@ -342,6 +360,8 @@ def describe_stats(stats: dict) -> str:
         parts.append(f'删去 {stats["columns_dropped"]} 列（全为空）')
     if stats.get('points_filled'):
         parts.append(f'补齐 {stats["points_filled"]} 个孤立缺失点（仅用于绘图）')
+    if stats.get('time_axis'):
+        parts.append('时间轴改用' + {'linear': '线性', 'log': '对数'}[stats['time_axis']])
     return '；'.join(parts)
 
 

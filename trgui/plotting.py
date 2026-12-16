@@ -199,6 +199,12 @@ def spectral_title(unit):
     return f'{spectral_name(unit)} ({unit})'
 
 
+def palette_of(cmap, n=64):
+    """A colour map as n evenly spaced '#rrggbb' stops, low to high (the figure palette)."""
+    rgba = cmap.map(np.linspace(0.0, 1.0, n), mode='byte')
+    return ['#%02x%02x%02x' % tuple(int(v) for v in c[:3]) for c in rgba]
+
+
 class ColorBar(pg.ColorBarItem):
     """A colour bar that reports a colour map picked from its right-click menu (`picked(cmap)`), so the map can
     keep it when it is redrawn. pyqtgraph builds that menu on the first right-click."""

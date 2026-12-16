@@ -1163,7 +1163,8 @@ class Session(QObject):
                 notes.append(notice)
         if spec['what'] == 'map':
             ds = self.processed(entry=entry)
-            job, stats = export.ta_map(ds, csv_dir, name, zlim=o.get('zlim'), time_unit=tu)
+            job, stats = export.ta_map(ds, csv_dir, name, zlim=o.get('zlim'), time_unit=tu,
+                                       time_axis=o.get('time_axis'), palette=o.get('palette'))
             export.full_map(ds, Path(csv_dir) / f'{name}_全部数据.csv', time_unit=tu)
         elif spec['what'] == 'kinetics':
             windows = [self.spectral_window(ds, w, p.get('half_width', 2.), p.get('wl_unit'))
@@ -1171,7 +1172,8 @@ class Session(QObject):
             centers, widths = zip(*windows)
             job, stats = export.kinetics_table(ds, centers, csv_dir, name,
                                                half_widths=widths, preset=p.get('preset'), time_unit=tu,
-                                               normalize=p.get('normalize', 'none'), norm_at=p.get('norm_at'))
+                                               normalize=p.get('normalize', 'none'), norm_at=p.get('norm_at'),
+                                               time_axis=o.get('time_axis'))
         elif spec['what'] == 'spectra':
             if p.get('normalize') == 'point':
                 at, _ = self.spectral_window(ds, p['norm_at'], 0., p.get('wl_unit'))
@@ -1189,6 +1191,8 @@ class Session(QObject):
             irf = read_irf(p['irf_file'], p.get('irf_unit', 'auto')) if p.get('irf_file') else None
             job = export.supplied_fit(result, ds, Path(csv_dir) / f'{name}.csv', p['center'], p['half_width'],
                                       irf=irf, time_unit=tu)
+            if o.get('time_axis'):
+                job.options['time_axis'] = o['time_axis']
             model = {'exp': '指数', 'stretched': '拉伸指数', 'bimolecular': '双分子'}[result.model]
             params = '，'.join(f'{k}={v:.5g}' for k, v in result.values.items())
             notes.append(f'{model}拟合（时间单位 {ds.t_unit}） · {params}')
@@ -1222,9 +1226,19 @@ class Session(QObject):
         return job
 
     def figures_out_dir(self) -> Path:
+        if self.project.figures_dir:
+            return Path(self.project.figures_dir)
         if self.project.path is not None:
             return self.project.path.parent / f'{self.project.path.stem} 出图'
         return Path.home() / 'Documents' / 'UltraSpecFlow 出图'
+
+    def set_figures_dir(self, folder):
+        """Figures go to `folder` (None or '': back to the default next to the project file)."""
+        folder = str(Path(folder).resolve()) if folder else ''
+        if folder != self.project.figures_dir:
+            self.project.figures_dir = folder
+            self.dirty = True
+            self.figuresChanged.emit()
 
     # ---- project files ----------------------------------------------------------------------------------------
     def new_project(self):
