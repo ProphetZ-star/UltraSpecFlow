@@ -183,7 +183,7 @@ def test_picked_colour_map_survives_redraw(ui):
     pinned slice redraws it, and used to restore the default colours)."""
     import pyqtgraph as pg
     from PySide6.QtCore import QPointF, Qt
-    app, w, e, _ = ui
+    app, w, e, csv = ui
 
     class RightClick:
         def button(self): return Qt.MouseButton.RightButton
@@ -201,7 +201,24 @@ def test_picked_colour_map_survives_redraw(ui):
     for _ in range(3):
         app.processEvents()
     assert draws                            # the map was redrawn
-    assert e.map.bar.colorMap() is pick
+    from trgui.plotting import palette_of
+    assert palette_of(e.map.bar.colorMap()) == palette_of(pick)
+    assert w.s.project.colormaps['TA'] == palette_of(pick) and w.s.dirty
+    # Saved with the project: a reopened project draws its maps with the picked colours.
+    path = csv.with_suffix('.usf')
+    w.s.save_project(path)
+    w.s.open_project(path)
+    w.s.set_current(0)
+    w.show_page('explore')
+    for _i in range(3):
+        app.processEvents()
+    assert palette_of(e.map.bar.colorMap()) == palette_of(pick)
+    w.s.new_project()
+    w.s.add_entry(path.with_suffix('.csv'), 'matrix', {}, '', {})
+    w.s.set_current(0)
+    for _i in range(3):
+        app.processEvents()
+    assert palette_of(e.map.bar.colorMap()) != palette_of(pick)      # a new project: default colours
 
 def test_pin_legend_rebuilt_in_visible_view(ui):
     app, w, e, _ = ui

@@ -245,6 +245,11 @@ class Sidebar(QFrame):
                 e = self.s.entries[i]
                 prefix = f'{display(value)} {AXES[axis][2]}  ·  ' if axis else ''
                 it = QTreeWidgetItem([prefix + self.s.name_of(e)])
+                if i == self.s.pending_index and i != self.s.index:
+                    # Reading and processing a large file takes a while: say so where it was clicked.
+                    it.setText(0, it.text(0) + '  · 载入中…')
+                    it.setForeground(0, QBrush(QColor(style.TEXT_3)))
+                    f = it.font(0); f.setItalic(True); it.setFont(0, f)
                 it.setData(0, Qt.UserRole, i)
                 it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled | Qt.ItemIsDropEnabled)
                 it.setToolTip(0, e.source + '\n拖到其他系列可以改变分组')

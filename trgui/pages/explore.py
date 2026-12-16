@@ -13,7 +13,7 @@ from trcore.slices import kinetics, normalize, spectrum
 
 from .. import style
 from ..widgets import CursorLegend
-from ..plotting import spectral_name, spectral_title, CurvePlot, MapView, palette_of
+from ..plotting import spectral_name, spectral_title, CurvePlot, MapView
 from ..widgets import NumberEdit, concise, preset_title, Card, PinLegend, Segmented, button, field, fmt, hbox, hr, label, parse_float, sec
 from .base import Page, Switch
 
@@ -567,9 +567,9 @@ class ExplorePage(Page):
     def add_map(self):
         # The figure keeps the time axis and a colour map picked from the colour bar, as on screen.
         options = dict(zlim=list(self.levels()) if self.levels() else None, time_axis=self.tscale.value())
-        cmap = self.map.picked.get(self.ds.kind) if self.ds is not None else None
-        if cmap is not None:
-            options['palette'] = palette_of(cmap)
+        stops = self.map.palette(self.ds.kind) if self.ds is not None else None
+        if stops:
+            options['palette'] = list(stops)
         self.s.add_figure('map', {}, '二维图', options=options)
 
     def _export_values(self, axis):

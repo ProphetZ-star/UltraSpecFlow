@@ -176,6 +176,7 @@ class Session(QObject):
         self.globals: dict = {}        # id(entry) -> (settings, GlobalResult)
         self.empty_groups: list = []   # 系列名 of series made in the sidebar that hold no data yet (not saved)
         self._pending_selection = None
+        self.pending_index = None      # the dataset being read in the background after a click in the sidebar
         self._reset_cursor()
         self._pool = QThreadPool.globalInstance()
         self._tasks = set()
@@ -202,6 +203,7 @@ class Session(QObject):
         if self._pending_selection is not None:
             self._pending_selection.set()
             self._pending_selection = None
+        self.pending_index = None
 
     def _reset_cursor(self):
         self._cancel_selection()
@@ -229,6 +231,7 @@ class Session(QObject):
             self.set_current(index)
             return
         token = self._pending_selection = Event()
+        self.pending_index = index
         raw = self._raw.get(raw_key)
         processed = self._proc.get(key)
         path = entry.path(self.project.base)
@@ -253,6 +256,7 @@ class Session(QObject):
             if self._pending_selection is not token:
                 return
             self._pending_selection = None
+            self.pending_index = None
             if error or index >= len(self.entries) or self.entries[index] is not entry or key != self._processed_key(entry):
                 self.message.emit(error or '数据已改变，请重新选择')
                 self.entriesChanged.emit()
@@ -263,6 +267,8 @@ class Session(QObject):
                 self.cache_processed(prefix, ds)
             self.cache_processed(key, result)
             self.set_current(index)
+            if self.index != index:
+                self.entriesChanged.emit()      # the switch was declined: drop the 载入中 mark
 
         self.run_async('读取并处理 ' + name, work, finish, lambda msg: finish(error=msg), report_failure=False)
 

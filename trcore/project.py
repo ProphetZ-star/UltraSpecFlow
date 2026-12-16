@@ -110,6 +110,7 @@ class Project:
     templates: dict = field(default_factory=dict) # name → recipe dict
     path: Path | None = None
     figures_dir: str = ''       # figure output folder chosen by the user ('' = next to the project file)
+    colormaps: dict = field(default_factory=dict)   # data kind -> map colours picked from a colour bar ('#rrggbb')
 
     def add(self, source, recipe: Recipe | None = None, importer: str | None = None, **import_options) -> Entry:
         source = Path(source).resolve()
@@ -140,6 +141,8 @@ class Project:
                     templates=self.templates)
         if self.figures_dir:
             data['figures_dir'] = self.figures_dir
+        if self.colormaps:
+            data['colormaps'] = self.colormaps
         tmp = target.with_name(target.name + '.tmp')
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
         os.replace(tmp, target)
@@ -164,4 +167,5 @@ class Project:
         if raw.get('version') != VERSION:
             raise ValueError(f'Unsupported project version {raw.get("version")}')
         return cls(entries=[Entry(**e) for e in raw.get('entries', [])], figures=raw.get('figures', []),
-                   templates=raw.get('templates', {}), path=Path(path), figures_dir=raw.get('figures_dir', ''))
+                   templates=raw.get('templates', {}), path=Path(path), figures_dir=raw.get('figures_dir', ''),
+                   colormaps=raw.get('colormaps', {}))

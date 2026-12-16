@@ -139,3 +139,37 @@ def test_drop_into_a_series_with_other_conditions_is_refused():
     assert s.move_to_group(2, key) == ''
     assert s.entries[2].series == 'fluence' and s.entries[2].series_value == 3.0
     assert [i for i, _ in next(group_entries(s.entries))[2]] == [0, 2]
+
+
+def test_sidebar_marks_a_dataset_while_it_loads(tmp_path):
+    """A click on a dataset that is read and processed in the background marks it 载入中 until it is shown."""
+    from threading import Event
+    from PySide6.QtCore import Qt
+    app = make_app([])
+    win = MainWindow()
+    s, bar = win.s, win.sidebar
+    a, b = _files(tmp_path, ['a', 'b'])
+    release = Event()
+    read = s.read_source
+
+    def slow(path, *args, **kw):
+        if Path(path).name == 'b.csv':
+            assert release.wait(8)
+        return read(path, *args, **kw)
+    try:
+        for path in (a, b):
+            s.add_entry(path, 'matrix', {}, '', {})
+        s.set_current(0)
+        s.entriesChanged.emit()
+        s._raw.clear(); s._proc.clear()
+        s.read_source = slow
+        bar._pick_data(_item(bar, 'b'))
+        assert s.pending_index == 1 and s.index == 0
+        assert _groups(bar) == [('未分组', ['a', 'b  · 载入中…'])]
+        release.set()
+        _settle(app, lambda: s.index == 1)
+        assert s.pending_index is None
+        assert _groups(bar) == [('未分组', ['a', 'b'])]
+    finally:
+        release.set()
+        _close(app, win)

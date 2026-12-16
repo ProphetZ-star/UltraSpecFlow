@@ -432,7 +432,7 @@ class MapView(QWidget):
         self.image = pg.ImageItem()
         self.plot.addItem(self.image)
         self.bar = None
-        self.picked = {}            # data kind -> the colour map picked from the colour bar's menu (kept on redraw)
+        self._own_palettes = {}     # used when the map is not in a project window (see _palettes)
         self.compact = compact
         pen = pg.mkPen('#1c2430', width=1, style=Qt.DashLine)
         self.vline = pg.InfiniteLine(angle=90, pen=pen); self.hline = pg.InfiniteLine(angle=0, pen=pen)
@@ -485,8 +485,9 @@ class MapView(QWidget):
         if img is None:
             self.image.clear(); return
         lv = levels or auto_levels(z, ds.kind)
-        if ds.kind in self.picked:
-            cmap = self.picked[ds.kind]
+        stops = self.palette(ds.kind)
+        if stops:
+            cmap = pg.ColorMap(np.linspace(0.0, 1.0, len(stops)), stops)
         else:
             cmap = diverging_map() if ds.kind == 'TA' else sequential_map()
         self.image.setImage(np.nan_to_num(img, nan=lv[0] if ds.kind != 'TA' else 0.0), levels=lv)
@@ -511,9 +512,27 @@ class MapView(QWidget):
         self.plot.vb.setLimits(xMin=rect.left(), xMax=rect.right(), yMin=rect.top(), yMax=rect.bottom())
         self.restore_view()
 
+    def _palettes(self):
+        """Data kind -> colour map ('#rrggbb' stops) picked from a colour bar. In the main window these are the
+        project's (saved with it, shared by all its maps); otherwise the map's own."""
+        session = getattr(self.window(), 's', None)
+        project = getattr(session, 'project', None)
+        return project.colormaps if project is not None else self._own_palettes
+
+    def palette(self, kind):
+        return self._palettes().get(kind)
+
     def _pick_cmap(self, cmap):
-        if self.ds is not None:
-            self.picked[self.ds.kind] = cmap
+        if self.ds is None:
+            return
+        store = self._palettes()
+        if cmap is None:
+            store.pop(self.ds.kind, None)
+        else:
+            store[self.ds.kind] = palette_of(cmap)
+        session = getattr(self.window(), 's', None)
+        if session is not None and store is not self._own_palettes:
+            session.dirty = True
 
     def export_rows(self):
         """The shown matrix: first row the spectral axis, first column the delays (data units)."""
