@@ -457,7 +457,8 @@ def _move(path: Path, target: Path, wait: float = MOVE_WAIT) -> None:
 
 def run_jobs(jobs: list[FigureJob], out_dir, plotting: Plotting | None = None, workers: int | None = 1,
              timeout: float | None = None) -> dict:
-    """Draw the jobs with NatureStyle (Origin). Returns dict(ok, failed, run_dir, log, files). Blocks until done.
+    """Draw the jobs with NatureStyle (Origin). Returns dict(ok, failed, run_dir, log, files, errors)
+    and, when a figure failed, log_file (出图失败记录.txt in out_dir, appended to). Blocks until done.
 
     workers: how many new Origin instances of their own draw the batch (default 1). They never touch an Origin
     the user has open; None uses the regular MCP connection, which takes over an open Origin and leaves the
@@ -493,10 +494,59 @@ def run_jobs(jobs: list[FigureJob], out_dir, plotting: Plotting | None = None, w
                 _move(path, target)
                 result['files'].append(str(target))
         log = run_dir / 'batch_log.csv'
-        if result.get('failed') and log.is_file():
-            result['log'] += '\n' + log.read_text(encoding='utf-8-sig', errors='replace')[-4000:]
+        batch_log = log.read_text(encoding='utf-8-sig', errors='replace') if log.is_file() else ''
+        result['errors'] = _batch_errors(batch_log)
+        if result.get('failed') and batch_log:
+            result['log'] += '\n' + batch_log[-4000:]
         result['run_dir'] = str(out_dir)
+        if result.get('failed'):
+            result['log_file'] = str(_write_failure_log(out_dir, jobs, plotting, proc, result, batch_log))
     return result
+
+
+FAILURE_LOG = '出图失败记录.txt'
+
+
+def _batch_errors(text: str) -> dict:
+    """name → error of the figures NatureStyle's batch_log.csv records as failed."""
+    try:
+        rows = list(csv.DictReader(text.splitlines()))
+    except csv.Error:
+        return {}
+    return {r['name']: (r.get('error') or '').strip() for r in rows
+            if r.get('name') and r.get('status') == 'failed'}
+
+
+def failure_reason(result: dict, name: str, limit: int = 600) -> str:
+    """Why one figure of a run_jobs result failed: its batch_log error, else the end of the runner's output
+    (Origin did not start, the runner crashed …), with where the full record was saved."""
+    reason = (result.get('errors') or {}).get(name, '')
+    if not reason:
+        lines = [l for l in (result.get('log') or '').splitlines() if l.strip()]
+        reason = '\n'.join(lines[-8:])[-limit:] or 'NatureStyle 没有给出原因'
+    if result.get('log_file'):
+        reason += f'\n完整记录：{result["log_file"]}'
+    return reason
+
+
+def _write_failure_log(out_dir: Path, jobs, plotting, proc, result, batch_log) -> Path:
+    """Append what a run with failed figures printed to 出图失败记录.txt in the output folder, so the reason
+    outlives the session (newest run last)."""
+    from . import __version__
+    failed = set(result.get('failed') or [])
+    parts = [f'===== {time.strftime("%Y-%m-%d %H:%M:%S")} · UltraSpecFlow {__version__} =====',
+             f'NatureStyle：{plotting.naturestyle}', f'Origin MCP Python：{plotting.python}',
+             f'退出码：{proc.returncode}', '图：']
+    for j in jobs:
+        mark = '失败' if j.name in failed else '成功'
+        parts.append(f'  [{mark}] {j.name} · {j.preset}' + (f' · {result["errors"][j.name]}'
+                                                             if result.get('errors', {}).get(j.name) else ''))
+    parts += ['--- NatureStyle 输出 ---', proc.stdout.strip(), '--- 错误输出 ---', proc.stderr.strip(),
+              '--- batch_log.csv ---', batch_log.strip(), '']
+    path = out_dir / FAILURE_LOG
+    with path.open('a', encoding='utf-8') as f:
+        f.write('\n'.join(parts) + '\n')
+    return path
 
 
 def _trend_label(metric):

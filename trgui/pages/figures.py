@@ -126,7 +126,7 @@ class FiguresPage(Page):
                 if c == 4:
                     it.setForeground(QColor(color))
                     if f.get('error'):
-                        it.setToolTip(f['error'])
+                        it.setToolTip('失败原因：' + f['error'])
                 self.table.setItem(i, c, it)
         self.empty_note.setVisible(not figs)
         self._fit_columns()
@@ -299,6 +299,19 @@ class FiguresPage(Page):
                 f['status'], f['error'] = 'failed', str(exc)
         return jobs, built
 
+    def _show_failures(self, specs, log_file):
+        """Say on the page, not only in a tooltip, which figures failed and why."""
+        bad = [f for f in specs if f.get('status') == 'failed']
+        if not bad:
+            self.error.hide(); return
+        first = bad[0]['error'].split('\n完整记录：')[0].strip().splitlines()
+        reason = first[-1][:200] if first else ''
+        text = (f'{len(bad)} 张图失败' + (f'：{reason}' if reason else '')
+                + '。把鼠标停在「失败」上可以看每张图的原因')
+        if log_file:
+            text += f'；完整记录在 {log_file}'
+        self.error.setText(text + '。'); self.error.show()
+
     def generate(self, selected):
         specs = self._targets(selected)
         if not specs:
@@ -306,11 +319,15 @@ class FiguresPage(Page):
         out = self.s.figures_out_dir()
         self.go.setEnabled(False); self.go_sel.setEnabled(False); self.error.hide()
 
+        unbuilt = []                    # figures whose CSV could not be written keep that more precise reason
+
         def work():
             # The CSVs only feed NatureStyle: the output folder keeps just .opju, .png and .pdf.
             # (「只导出 CSV…」 still writes the CSVs and jobs.json for a computer with Origin.)
             with tempfile.TemporaryDirectory(prefix='usf-data-', ignore_cleanup_errors=True) as tmp:
                 jobs, built = self._build(specs, Path(tmp))
+                done_ids = {id(b[0]) for b in built}
+                unbuilt.extend(id(f) for f in specs if id(f) not in done_ids)
                 result = export.run_jobs(jobs, out) if jobs else dict(ok=True, failed=[], run_dir=str(out), log='')
             return built, result
 
@@ -321,7 +338,7 @@ class FiguresPage(Page):
             now = _dt.datetime.now().strftime('%Y-%m-%d %H:%M')
             for f, job, key in built:
                 if job.name in failed:
-                    f['status'], f['error'] = 'failed', (result.get('log') or '')[-600:]
+                    f['status'], f['error'] = 'failed', export.failure_reason(result, job.name)
                 else:
                     f.update(status='ok', generated_key=key, last=now, error='', png=str(run_dir / f'{job.name}.png'))
             self.s.dirty = True
@@ -329,8 +346,15 @@ class FiguresPage(Page):
             n_ok = sum(1 for f, j, _ in built if j.name not in failed)
             self.s.message.emit(f'出图完成：{n_ok} 张成功' + (f'，{len(specs) - n_ok} 张失败' if len(specs) > n_ok else '')
                                 + f' · {run_dir}')
+            self._show_failures(specs, result.get('log_file'))
 
         def failed(detail):
+            # The run itself stopped (NatureStyle or Origin not found, …): every figure of it failed for that reason.
+            for f in specs:
+                if id(f) not in unbuilt:
+                    f['status'], f['error'] = 'failed', str(detail)
+            self.s.dirty = True
+            self.s.figuresChanged.emit()
             self.error.setText(f'出图失败：{detail}'); self.error.show(); self.refresh()
 
         self.s.run_async('出图', work, done, failed)
